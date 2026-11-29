@@ -27,10 +27,6 @@ impl Reg {
 
     const A0: Reg = Reg("a0");
     const X0: Reg = Reg("x0");
-
-    fn t(n: usize) -> Reg {
-        Self::TEMP_REGS[n]
-    }
 }
 
 impl Display for Reg {

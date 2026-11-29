@@ -1,5 +1,5 @@
 use koopa::back::KoopaGenerator;
-use rust_minic::asm::{generate_asm, GenerateAsm};
+use rust_minic::asm::generate_asm;
 use crate::sysy;
 
 #[test]
@@ -30,7 +30,7 @@ fn ir_gen_test() {
 fn asm_gen_test() {
     let ast = sysy::CompUnitParser::new().parse(r"
         int main() {
-            return 11 || 0;
+            return 1 + 2 * (!3 || 4) < 5 != 6 && -7;
         }
     ").unwrap();
     let program = ast.dump();

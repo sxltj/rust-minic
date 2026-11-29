@@ -1,5 +1,42 @@
+use std::collections::HashMap;
+
 use koopa::ir::builder_traits::{BasicBlockBuilder, LocalInstBuilder, ValueBuilder};
 use koopa::ir::{BasicBlock, BinaryOp, FunctionData, Program, Type, Value};
+
+macro_rules! push_inst {
+    ($func:expr, $block:expr, $inst:expr) => {
+        $func
+            .layout_mut()
+            .bb_mut($block)
+            .insts_mut()
+            .push_key_back($inst)
+            .unwrap()
+    };
+}
+
+macro_rules! push_insts {
+    ($func:expr, $block:expr, $($inst:expr),+) => {
+        $func.layout_mut().bb_mut($block).insts_mut().extend([$($inst),+])
+    };
+}
+
+macro_rules! push_bb {
+    ($func:expr, $block: expr) => {
+        $func.layout_mut().bbs_mut().push_key_back($block).unwrap()
+    };
+}
+
+macro_rules! new_bb {
+    ($func:expr) => {
+        $func.dfg_mut().new_bb()
+    };
+}
+
+macro_rules! new_value {
+    ($func:expr) => {
+        $func.dfg_mut().new_value()
+    };
+}
 
 #[derive(Debug)]
 pub struct CompUnit {
@@ -66,10 +103,18 @@ pub enum UnaryOp {
     Not,
 }
 
+struct FunctionIRBuilder<'a> {
+    func: &'a mut FunctionData,
+    curr_bb: BasicBlock,
+    sym_table: HashMap<String, Value>,
+}
+
 impl CompUnit {
     pub fn dump(&self) -> Program {
         let mut program = Program::new();
-        self.func_def.dump(&mut program);
+        let main = program.new_func_def(user_identifier(&self.func_def.ident), Vec::new(), Type::get_i32());
+        let mut ir_builder = FunctionIRBuilder::init(program.func_mut(main));
+        ir_builder.build_block(&self.func_def.block);
         program
     }
 }
@@ -88,9 +133,79 @@ impl BinOp {
             BinOp::Ge => BinaryOp::Ge,
             BinOp::Eq => BinaryOp::Eq,
             BinOp::Ne => BinaryOp::NotEq,
-            _ => panic!("Not a binary operation"),
+            // BinOp::And & BinOp::Or is not equivalent to their BinaryOp counterparts!
+            BinOp::And => BinaryOp::And,
+            BinOp::Or => BinaryOp::Or
         }
     }
+}
+
+impl<'a> FunctionIRBuilder<'a> {
+    fn init(func: &mut FunctionData) -> FunctionIRBuilder<'_> {
+        let entry = new_bb!(func).basic_block(Some(temp_identifier("entry")));
+        push_bb!(func, entry);
+        FunctionIRBuilder {
+            func,
+            curr_bb: entry,
+            sym_table: HashMap::new(),
+        }
+    }
+
+    fn build_block(&mut self, block: &Block) {
+        self.build_stmt(&block.stmt);
+    }
+
+    fn build_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Return(exp) => {
+                let value = self.build_exp(exp);
+                let ret = new_value!(self.func).ret(Some(value));
+                push_inst!(self.func, self.curr_bb, ret);
+            }
+        }
+    }
+
+    fn build_exp(&mut self, exp: &Exp) -> Value { 
+        match exp {
+            Exp::Number(n) => new_value!(self.func).integer(*n),
+            Exp::Unary { operator, operand } => {
+                let operand_val = self.build_exp(operand);
+                match operator {
+                    UnaryOp::Not => {
+                        let zero = new_value!(self.func).integer(0);
+                        let eq = new_value!(self.func).binary(BinaryOp::Eq, operand_val, zero);
+                        push_inst!(self.func, self.curr_bb, eq);
+                        eq
+                    }
+                    UnaryOp::Plus => operand_val,
+                    UnaryOp::Minus => {
+                        let zero = new_value!(self.func).integer(0);
+                        let sub = new_value!(self.func).binary(BinaryOp::Sub, zero, operand_val);
+                        push_inst!(self.func, self.curr_bb, sub);
+                        sub
+                    }
+                }
+            }
+            Exp::Binary { operator, lhs, rhs } => {
+                let lhs_val = self.build_exp(lhs);
+                let rhs_val = self.build_exp(rhs);
+                let zero = new_value!(self.func).integer(0);
+                let (lhs, rhs) = match operator {
+                    BinOp::Or | BinOp::And => {
+                        let lhs_snez = new_value!(self.func).binary(BinaryOp::NotEq, lhs_val, zero);
+                        let rhs_snez = new_value!(self.func).binary(BinaryOp::NotEq, rhs_val, zero);
+                        push_insts!(self.func, self.curr_bb, lhs_snez, rhs_snez);
+                        (lhs_snez, rhs_snez)
+                    }
+                    _ => (lhs_val, rhs_val),
+                };
+                let binary_op = operator.to_koopa_ir_binary_op();
+                let binary = new_value!(self.func).binary(binary_op, lhs, rhs);
+                push_inst!(self.func, self.curr_bb, binary);
+                binary
+            }
+        }
+     }
 }
 
 fn user_identifier(id: &str) -> String {
@@ -99,116 +214,4 @@ fn user_identifier(id: &str) -> String {
 
 fn temp_identifier(id: &str) -> String {
     format!("%{id}")
-}
-
-impl Exp {
-    fn dump(&self, func: &mut FunctionData, block: BasicBlock) -> Value {
-        match self {
-            Exp::Number(n) => func.dfg_mut().new_value().integer(*n),
-            Exp::Unary { operator, operand } => {
-                let operand_val = operand.dump(func, block);
-                match operator {
-                    UnaryOp::Not => {
-                        let zero = func.dfg_mut().new_value().integer(0);
-                        let eq = func
-                            .dfg_mut()
-                            .new_value()
-                            .binary(BinaryOp::Eq, operand_val, zero);
-                        func.layout_mut()
-                            .bb_mut(block)
-                            .insts_mut()
-                            .push_key_back(eq)
-                            .unwrap();
-                        eq
-                    }
-                    UnaryOp::Plus => operand_val,
-                    UnaryOp::Minus => {
-                        let zero = func.dfg_mut().new_value().integer(0);
-                        let sub =
-                            func.dfg_mut()
-                                .new_value()
-                                .binary(BinaryOp::Sub, zero, operand_val);
-                        func.layout_mut()
-                            .bb_mut(block)
-                            .insts_mut()
-                            .push_key_back(sub)
-                            .unwrap();
-                        sub
-                    }
-                }
-            }
-            Exp::Binary { operator, lhs, rhs } => {
-                let lhs_val = lhs.dump(func, block);
-                let rhs_val = rhs.dump(func, block);
-                let zero = func.dfg_mut().new_value().integer(0);
-                if let BinOp::And | BinOp::Or = operator {
-                    let lhs_snez =
-                        func.dfg_mut()
-                            .new_value()
-                            .binary(BinaryOp::NotEq, lhs_val, zero);
-                    let rhs_snez =
-                        func.dfg_mut()
-                            .new_value()
-                            .binary(BinaryOp::NotEq, rhs_val, zero);
-                    let op = if let BinOp::And = operator {
-                        BinaryOp::And
-                    } else {
-                        BinaryOp::Or
-                    };
-                    let binary = func.dfg_mut().new_value().binary(op, lhs_snez, rhs_snez);
-                    func.layout_mut()
-                        .bb_mut(block)
-                        .insts_mut()
-                        .extend([lhs_snez, rhs_snez, binary]);
-                    binary
-                } else {
-                    let binary_op = operator.to_koopa_ir_binary_op();
-                    let binary = func
-                        .dfg_mut()
-                        .new_value()
-                        .binary(binary_op, lhs_val, rhs_val);
-                    func.layout_mut()
-                        .bb_mut(block)
-                        .insts_mut()
-                        .push_key_back(binary)
-                        .unwrap();
-                    binary
-                }
-            }
-        }
-    }
-}
-
-impl FuncDef {
-    fn dump(&self, program: &mut Program) {
-        let main = program.new_func_def(user_identifier(&self.ident), Vec::new(), Type::get_i32());
-        self.block.dump(program.func_mut(main));
-    }
-}
-
-impl Block {
-    fn dump(&self, func: &mut FunctionData) {
-        let entry = func
-            .dfg_mut()
-            .new_bb()
-            .basic_block(Some(temp_identifier("entry")));
-        func.layout_mut().bbs_mut().push_key_back(entry).unwrap();
-        self.stmt.dump(func, entry);
-    }
-}
-
-impl Stmt {
-    fn dump(&self, func: &mut FunctionData, block: BasicBlock) {
-        match self {
-            Stmt::Return(exp) => {
-                let value = exp.dump(func, block);
-                let ret = func.dfg_mut().new_value().ret(Some(value));
-                func.layout_mut()
-                    .bb_mut(block)
-                    .insts_mut()
-                    .push_key_back(ret)
-                    .unwrap();
-            }
-        }
-    }
 }
