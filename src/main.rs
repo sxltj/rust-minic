@@ -10,8 +10,7 @@ use std::fs;
 use std::fs::read_to_string;
 use std::io::{Error, ErrorKind, Result};
 
-
-#[allow(clippy::ptr_arg)]
+// #[allow(clippy::ptr_arg)]
 #[rustfmt::skip]
 lalrpop_mod!(sysy);
 
@@ -30,13 +29,13 @@ fn main() -> Result<()> {
     // 调用 lalrpop 生成的 parser 解析输入文件
     let ast = sysy::CompUnitParser::new().parse(&input).unwrap();
     let program = ast.dump();
-    match mode.as_str() {
-        "-koopa" =>
-            // 输出解析得到的 AST
-            KoopaGenerator::from_path(output)?.generate_on(&program),
-        "-riscv" =>
-            // 输出 RISC-V 汇编
-            fs::write(output, generate_asm(&program)),
-        _ => Err(Error::new(ErrorKind::InvalidInput, "Invalid mode"))
+    match program {
+        Ok(program) => match mode.as_str() {
+            "-koopa" => KoopaGenerator::from_path(output)?.generate_on(&program),
+            "-riscv" => fs::write(output, generate_asm(&program)),
+            _ => Err(Error::new(ErrorKind::InvalidInput, "Invalid mode")),
+        },
+        // Don't know what to do. Let's panic for the time being.
+        Err(err) => panic!("{:#?}", err),
     }
 }

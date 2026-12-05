@@ -19,10 +19,11 @@ fn parse_test() {
 fn ir_gen_test() {
     let ast = sysy::CompUnitParser::new().parse(r"
         int main() {
-            return 1 + 2 * (!3 || 4) < 5 != 6 && -7;
+            const int x = 2 + (3 * !0);
+            return x;
         }
     ").unwrap();
-    let program = ast.dump();
+    let program = ast.dump().unwrap();
     KoopaGenerator::new(std::io::stdout()).generate_on(&program).unwrap();
 }
 
@@ -33,6 +34,6 @@ fn asm_gen_test() {
             return 1 + 2 * (!3 || 4) < 5 != 6 && -7;
         }
     ").unwrap();
-    let program = ast.dump();
+    let program = ast.dump().unwrap();
     println!("{}", generate_asm(&program))
 }

@@ -1,7 +1,11 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use koopa::ir::builder_traits::{BasicBlockBuilder, LocalInstBuilder, ValueBuilder};
 use koopa::ir::{BasicBlock, BinaryOp, FunctionData, Program, Type, Value};
+
+use crate::ast::Exp::Number;
+use crate::err::CompileError;
 
 macro_rules! push_inst {
     ($func:expr, $block:expr, $inst:expr) => {
@@ -57,7 +61,24 @@ pub enum FuncType {
 
 #[derive(Debug)]
 pub struct Block {
-    pub stmt: Stmt,
+    pub items: Vec<BlockItem>,
+}
+
+#[derive(Debug)]
+pub enum BlockItem {
+    Stmt(Stmt),
+    Decl(Decl),
+}
+
+#[derive(Debug)]
+pub enum Decl {
+    ConstDecl(Vec<ConstDef>),
+}
+
+#[derive(Debug)]
+pub struct ConstDef {
+    pub ident: String,
+    pub init_val: Exp,
 }
 
 #[derive(Debug)]
@@ -68,6 +89,7 @@ pub enum Stmt {
 #[derive(Debug)]
 pub enum Exp {
     Number(i32),
+    Identifier(String),
     Unary {
         operator: UnaryOp,
         operand: Box<Exp>,
@@ -106,16 +128,20 @@ pub enum UnaryOp {
 struct FunctionIRBuilder<'a> {
     func: &'a mut FunctionData,
     curr_bb: BasicBlock,
-    sym_table: HashMap<String, Value>,
+    sym_table: HashMap<String, i32>,
 }
 
 impl CompUnit {
-    pub fn dump(&self) -> Program {
+    pub fn dump(&self) -> Result<Program, CompileError> {
         let mut program = Program::new();
-        let main = program.new_func_def(user_identifier(&self.func_def.ident), Vec::new(), Type::get_i32());
+        let main = program.new_func_def(
+            user_identifier(&self.func_def.ident),
+            Vec::new(),
+            Type::get_i32(),
+        );
         let mut ir_builder = FunctionIRBuilder::init(program.func_mut(main));
-        ir_builder.build_block(&self.func_def.block);
-        program
+        ir_builder.build_block(&self.func_def.block)?;
+        Ok(program)
     }
 }
 
@@ -133,9 +159,9 @@ impl BinOp {
             BinOp::Ge => BinaryOp::Ge,
             BinOp::Eq => BinaryOp::Eq,
             BinOp::Ne => BinaryOp::NotEq,
-            // BinOp::And & BinOp::Or is not equivalent to their BinaryOp counterparts!
+            // BinOp::And & BinOp::Or are not equivalent to their BinaryOp counterparts!
             BinOp::And => BinaryOp::And,
-            BinOp::Or => BinaryOp::Or
+            BinOp::Or => BinaryOp::Or,
         }
     }
 }
@@ -151,44 +177,117 @@ impl<'a> FunctionIRBuilder<'a> {
         }
     }
 
-    fn build_block(&mut self, block: &Block) {
-        self.build_stmt(&block.stmt);
+    fn build_block(&mut self, block: &Block) -> Result<(), CompileError> {
+        for item in &block.items {
+            match item {
+                BlockItem::Stmt(stmt) => self.build_stmt(stmt)?,
+                BlockItem::Decl(decl) => self.build_decl(decl)?,
+            }
+        }
+        Ok(())
     }
 
-    fn build_stmt(&mut self, stmt: &Stmt) {
+    fn build_stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
         match stmt {
             Stmt::Return(exp) => {
-                let value = self.build_exp(exp);
+                let value = self.build_exp(exp)?;
                 let ret = new_value!(self.func).ret(Some(value));
                 push_inst!(self.func, self.curr_bb, ret);
             }
         }
+        Ok(())
     }
 
-    fn build_exp(&mut self, exp: &Exp) -> Value { 
+    fn build_decl(&mut self, decl: &Decl) -> Result<(), CompileError> {
+        match decl {
+            Decl::ConstDecl(const_defs) => {
+                for const_def in const_defs {
+                    let value = self.eval_const_exp(&const_def.init_val)?;
+                    if let Entry::Vacant(entry) = self.sym_table.entry(const_def.ident.clone()) {
+                        entry.insert(value);
+                    } else {
+                        return Err(CompileError::DuplicateDefinition(format!(
+                            "Multiple definition of constants: {}",
+                            const_def.ident
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_const_exp(&self, exp: &Exp) -> Result<i32, CompileError> {
         match exp {
-            Exp::Number(n) => new_value!(self.func).integer(*n),
+            Number(n) => Ok(*n),
+            Exp::Identifier(id) => self.get_symbol(id),
+            Exp::Unary { operator, operand } => match operator {
+                UnaryOp::Plus => self.eval_const_exp(operand),
+                UnaryOp::Minus => self.eval_const_exp(operand).map(|result| -result),
+                UnaryOp::Not => self
+                    .eval_const_exp(operand)
+                    .map(|result| i32::from(result == 0)),
+            },
+            Exp::Binary { operator, lhs, rhs } => {
+                let lhs_val = self.eval_const_exp(lhs)?;
+                let rhs_val = self.eval_const_exp(rhs)?;
+                match operator {
+                    BinOp::Plus => Ok(lhs_val + rhs_val),
+                    BinOp::Minus => Ok(lhs_val - rhs_val),
+                    BinOp::Mul => Ok(lhs_val * rhs_val),
+                    BinOp::Div => Ok(lhs_val / rhs_val),
+                    BinOp::Mod => Ok(lhs_val % rhs_val),
+                    BinOp::Le => Ok(i32::from(lhs_val <= rhs_val)),
+                    BinOp::Lt => Ok(i32::from(lhs_val < rhs_val)),
+                    BinOp::Gt => Ok(i32::from(lhs_val > rhs_val)),
+                    BinOp::Ge => Ok(i32::from(lhs_val >= rhs_val)),
+                    BinOp::And => Ok(i32::from(lhs_val != 0 && rhs_val != 0)),
+                    BinOp::Or => Ok(i32::from(lhs_val != 0 || rhs_val != 0)),
+                    BinOp::Eq => Ok(i32::from(lhs_val == rhs_val)),
+                    BinOp::Ne => Ok(i32::from(lhs_val != rhs_val)),
+                }
+            }
+        }
+    }
+
+    fn get_symbol(&self, symbol: &str) -> Result<i32, CompileError> {
+        self.sym_table
+            .get(symbol)
+            .ok_or(CompileError::DuplicateDefinition(format!(
+                "Multiple definition of constants: {}",
+                symbol
+            )))
+            .copied()
+    }
+
+    fn build_exp(&mut self, exp: &Exp) -> Result<Value, CompileError> {
+        match exp {
+            Exp::Number(n) => Ok(new_value!(self.func).integer(*n)),
+            Exp::Identifier(id) => {
+                let value = self.get_symbol(id)?;
+                Ok(new_value!(self.func).integer(value))
+            }
             Exp::Unary { operator, operand } => {
-                let operand_val = self.build_exp(operand);
+                let operand_val = self.build_exp(operand)?;
                 match operator {
                     UnaryOp::Not => {
                         let zero = new_value!(self.func).integer(0);
                         let eq = new_value!(self.func).binary(BinaryOp::Eq, operand_val, zero);
                         push_inst!(self.func, self.curr_bb, eq);
-                        eq
+                        Ok(eq)
                     }
-                    UnaryOp::Plus => operand_val,
+                    UnaryOp::Plus => Ok(operand_val),
                     UnaryOp::Minus => {
                         let zero = new_value!(self.func).integer(0);
                         let sub = new_value!(self.func).binary(BinaryOp::Sub, zero, operand_val);
                         push_inst!(self.func, self.curr_bb, sub);
-                        sub
+                        Ok(sub)
                     }
                 }
             }
             Exp::Binary { operator, lhs, rhs } => {
-                let lhs_val = self.build_exp(lhs);
-                let rhs_val = self.build_exp(rhs);
+                let lhs_val = self.build_exp(lhs)?;
+                let rhs_val = self.build_exp(rhs)?;
                 let zero = new_value!(self.func).integer(0);
                 let (lhs, rhs) = match operator {
                     BinOp::Or | BinOp::And => {
@@ -202,10 +301,11 @@ impl<'a> FunctionIRBuilder<'a> {
                 let binary_op = operator.to_koopa_ir_binary_op();
                 let binary = new_value!(self.func).binary(binary_op, lhs, rhs);
                 push_inst!(self.func, self.curr_bb, binary);
-                binary
+                Ok(binary)
             }
+            _ => todo!(),
         }
-     }
+    }
 }
 
 fn user_identifier(id: &str) -> String {

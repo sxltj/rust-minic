@@ -26,7 +26,12 @@ FuncDef: FuncDef = {
 
 FuncType: FuncType = "int" => FuncType::Int;
 
-Block: Block = "{" <stmt: Stmt> "}" => Block { <> };
+Block: Block = "{" <items: BlockItem*> "}" => Block { <> };
+
+BlockItem: BlockItem = {
+    <Decl> => BlockItem::Decl(<>),
+    <Stmt> => BlockItem::Stmt(<>)
+}
 
 Stmt: Stmt = "return" <exp: Exp> ";" => Stmt::Return(<>);
 
@@ -40,8 +45,11 @@ UnaryOp: UnaryOp = {
 
 PrimaryExp: Exp = {
     "(" <Exp> ")",
+    LVal,
     Number
 }
+
+LVal: Exp = <Ident> => Exp::Identifier(<>);
 
 UnaryExp: Exp = {
     PrimaryExp,
@@ -124,6 +132,21 @@ AddExp: Exp = {
         operator: op,
         lhs: Box::new(lhs),
         rhs: Box::new(rhs)
+    }
+}
+
+Decl: Decl = ConstDecl;
+
+ConstDecl: Decl = "const" "int" <defs: Comma<ConstDef>> ";" => Decl::ConstDecl(defs);
+
+ConstDef: ConstDef = <ident: Ident> "=" <init_val: ConstInitVal> => ConstDef { <> };
+
+ConstInitVal: Exp = Exp;
+
+Comma<T>: Vec<T> = {
+    <mut v:(<T> ",")*> <e:T> => {
+        v.push(e);
+        v
     }
 }
 
