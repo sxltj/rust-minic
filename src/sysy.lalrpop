@@ -33,7 +33,10 @@ BlockItem: BlockItem = {
     <Stmt> => BlockItem::Stmt(<>)
 }
 
-Stmt: Stmt = "return" <exp: Exp> ";" => Stmt::Return(<>);
+Stmt: Stmt = {
+    "return" <exp: Exp> ";" => Stmt::Return(<>),
+    <lv: LVal> "=" <exp: Exp> ";" => Stmt::Assign(<>)
+}
 
 Number: Exp = <IntConst> => Exp::Number(<>);
 
@@ -135,7 +138,15 @@ AddExp: Exp = {
     }
 }
 
-Decl: Decl = ConstDecl;
+Decl: Decl = {
+    ConstDecl,
+    VarDecl
+}
+
+VarDecl: Decl = "int" <defs: Comma<VarDef>> ";" => Decl::VarDecl(defs);
+
+VarDef: VarDef =
+    <ident:Ident> <init_val:("=" <Exp>)?> => VarDef { ident, init_val };
 
 ConstDecl: Decl = "const" "int" <defs: Comma<ConstDef>> ";" => Decl::ConstDecl(defs);
 

@@ -29,6 +29,29 @@ impl Reg {
     const X0: Reg = Reg("x0");
 }
 
+struct FrameLayout {
+    offset_table: HashMap<Value, i32>,
+    frame_size: i32
+}
+
+impl FrameLayout {
+    fn from(func: &FunctionData) -> FrameLayout {
+        let mut offset_table = HashMap::<Value, i32>::new();
+        let mut offset = 0;
+
+        for (_, bb) in func.layout().bbs() {
+            for &value in bb.insts().keys() {
+                if !func.dfg().value(value).ty().is_unit() {
+                    offset_table.insert(value, offset);
+                    offset += 4;
+                }
+            }
+        }
+    
+        FrameLayout { offset_table, frame_size: offset }
+    }
+}
+
 impl Display for Reg {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(f, "{}", self.0)

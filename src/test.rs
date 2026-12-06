@@ -20,6 +20,8 @@ fn ir_gen_test() {
     let ast = sysy::CompUnitParser::new().parse(r"
         int main() {
             const int x = 2 + (3 * !0);
+            int x = 1;
+            x = 6 + 8 + y; 
             return x;
         }
     ").unwrap();
