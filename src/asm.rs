@@ -1,4 +1,4 @@
-use koopa::ir::values::{Binary, Return};
+use koopa::ir::values::{Binary, Load, Return, Store};
 use koopa::ir::{BinaryOp, FunctionData, Program, Value, ValueKind};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter, Write};
@@ -7,35 +7,40 @@ use std::fmt::{Display, Formatter, Write};
 struct Reg(&'static str);
 
 impl Reg {
-    const TEMP_REGS: [Reg; 15] = [
-        Reg("t0"),
-        Reg("t1"),
-        Reg("t2"),
-        Reg("t3"),
-        Reg("t4"),
-        Reg("t5"),
-        Reg("t6"),
-        Reg("a0"),
-        Reg("a1"),
-        Reg("a2"),
-        Reg("a3"),
-        Reg("a4"),
-        Reg("a5"),
-        Reg("a6"),
-        Reg("a7"),
-    ];
+    // const TEMP_REGS: [Reg; 15] = [
+    //     Reg("t0"),
+    //     Reg("t1"),
+    //     Reg("t2"),
+    //     Reg("t3"),
+    //     Reg("t4"),
+    //     Reg("t5"),
+    //     Reg("t6"),
+    //     Reg("a0"),
+    //     Reg("a1"),
+    //     Reg("a2"),
+    //     Reg("a3"),
+    //     Reg("a4"),
+    //     Reg("a5"),
+    //     Reg("a6"),
+    //     Reg("a7"),
+    // ];
 
     const A0: Reg = Reg("a0");
     const X0: Reg = Reg("x0");
+    const SP: Reg = Reg("sp");
+    const T0: Reg = Reg("t0");
+    const T1: Reg = Reg("t1");
 }
 
-struct FrameLayout {
+struct FunctionAsmBuilder<'a> {
     offset_table: HashMap<Value, i32>,
-    frame_size: i32
+    frame_size: i32,
+    asm: &'a mut String,
+    func: &'a FunctionData,
 }
 
-impl FrameLayout {
-    fn from(func: &FunctionData) -> FrameLayout {
+impl<'a> FunctionAsmBuilder<'a> {
+    fn from(func: &'a FunctionData, asm: &'a mut String) -> FunctionAsmBuilder<'a> {
         let mut offset_table = HashMap::<Value, i32>::new();
         let mut offset = 0;
 
@@ -47,8 +52,143 @@ impl FrameLayout {
                 }
             }
         }
-    
-        FrameLayout { offset_table, frame_size: offset }
+
+        // Align to 16 bytes
+        offset = (offset + 15) / 16 * 16;
+
+        FunctionAsmBuilder {
+            offset_table,
+            frame_size: offset,
+            asm,
+            func,
+        }
+    }
+
+    fn build(&mut self) {
+        // Emit prologue
+        emit_addi(self.asm, Reg::SP, Reg::SP, -self.frame_size);
+        // Emit instructions
+        for (_, node) in self.func.layout().bbs() {
+            for &value in node.insts().keys() {
+                let value_data = self.func.dfg().value(value);
+
+                match value_data.kind() {
+                    ValueKind::Binary(bin) => {
+                        self.build_binary(bin, value);
+                    }
+                    ValueKind::Return(ret) => self.build_return(ret),
+                    ValueKind::Load(load) => self.build_load(load, value),
+                    ValueKind::Store(store) => self.build_store(store),
+                    ValueKind::Alloc(_) => (),
+                    _ => todo!(),
+                }
+            }
+        }
+    }
+
+    /// Load `value` to `target` register with the exception of `value` being the integer 0.
+    /// Return the register where `value` is loaded to.
+    fn load_to_reg_or_x0(&mut self, value: Value, target: Reg) -> Reg {
+        self.load_to_reg(value, target, true)
+    }
+
+    fn load_to_reg_no_x0(&mut self, value: Value, target: Reg) {
+        self.load_to_reg(value, target, false);
+    }
+
+    fn load_to_reg(&mut self, value: Value, target: Reg, permits_x0: bool) -> Reg {
+        match self.func.dfg().value(value).kind() {
+            ValueKind::Integer(i) if i.value() == 0 && permits_x0 => Reg::X0,
+            ValueKind::Integer(i) => {
+                emit_li(self.asm, target, i.value());
+                target
+            }
+            _ => {
+                let offset = *self.offset_table.get(&value).unwrap();
+                emit_lw(self.asm, target, offset, Reg::SP);
+                target
+            }
+        }
+    }
+
+    fn build_binary(&mut self, bin: &Binary, this: Value) {
+        let lhs_reg = self.load_to_reg_or_x0(bin.lhs(), Reg::T0);
+        let rhs_reg = self.load_to_reg_or_x0(bin.rhs(), Reg::T1);
+        let offset = *self.offset_table.get(&this).unwrap();
+
+        match bin.op() {
+            BinaryOp::Eq => match (lhs_reg, rhs_reg) {
+                (Reg::X0, Reg::X0) => emit_li(self.asm, Reg::T0, 1),
+                (Reg::X0, reg) | (reg, Reg::X0) => emit_seqz(self.asm, Reg::T0, reg),
+                (lhs, rhs) => {
+                    emit_xor(self.asm, Reg::T0, lhs, rhs);
+                    emit_seqz(self.asm, Reg::T0, Reg::T0);
+                }
+            },
+            BinaryOp::Sub => match (lhs_reg, rhs_reg) {
+                (Reg::X0, Reg::X0) => emit_li(self.asm, Reg::T0, 0),
+                (lhs, rhs) => emit_sub(self.asm, Reg::T0, lhs, rhs),
+            },
+            BinaryOp::Add => match (lhs_reg, rhs_reg) {
+                (Reg::X0, Reg::X0) => emit_li(self.asm, Reg::T0, 0),
+                (lhs, rhs) => emit_add(self.asm, Reg::T0, lhs, rhs),
+            },
+            BinaryOp::Mul => match (lhs_reg, rhs_reg) {
+                (Reg::X0, _) | (_, Reg::X0) => emit_li(self.asm, Reg::T0, 0),
+                (lhs, rhs) => emit_mul(self.asm, Reg::T0, lhs, rhs),
+            },
+            BinaryOp::Div => match (lhs_reg, rhs_reg) {
+                (Reg::X0, _) => emit_li(self.asm, Reg::T0, 0),
+                (lhs, rhs) => emit_div(self.asm, Reg::T0, lhs, rhs),
+            }, // What about division by zero?
+            BinaryOp::Mod => match (lhs_reg, rhs_reg) {
+                (Reg::X0, _) => emit_li(self.asm, Reg::T0, 0),
+                (lhs, rhs) => emit_rem(self.asm, Reg::T0, lhs, rhs),
+            },
+            BinaryOp::Le => {
+                emit_sgt(self.asm, Reg::T0, lhs_reg, rhs_reg);
+                emit_seqz(self.asm, Reg::T0, Reg::T0);
+            }
+            BinaryOp::Ge => {
+                emit_slt(self.asm, Reg::T0, lhs_reg, rhs_reg);
+                emit_seqz(self.asm, Reg::T0, Reg::T0);
+            }
+            BinaryOp::Lt => emit_slt(self.asm, Reg::T0, lhs_reg, rhs_reg),
+            BinaryOp::Gt => emit_sgt(self.asm, Reg::T0, lhs_reg, rhs_reg),
+            BinaryOp::And => match (lhs_reg, rhs_reg) {
+                (Reg::X0, _) | (_, Reg::X0) => emit_li(self.asm, Reg::T0, 0),
+                (lhs, rhs) => {
+                    emit_and(self.asm, Reg::T0, lhs, rhs);
+                }
+            },
+            BinaryOp::Or => emit_or(self.asm, Reg::T0, lhs_reg, rhs_reg),
+            BinaryOp::NotEq => {
+                emit_xor(self.asm, Reg::T0, lhs_reg, rhs_reg);
+                emit_snez(self.asm, Reg::T0, Reg::T0);
+            }
+            _ => todo!(),
+        }
+        emit_sw(self.asm, Reg::T0, offset, Reg::SP);
+    }
+
+    fn build_return(&mut self, ret: &Return) {
+        if let Some(operand) = ret.value() {
+            self.load_to_reg_no_x0(operand, Reg::A0);
+        }
+        emit_addi(self.asm, Reg::SP, Reg::SP, self.frame_size);
+        emit_ret(self.asm);
+    }
+
+    fn build_store(&mut self, store: &Store) {
+        let value_reg = self.load_to_reg_or_x0(store.value(), Reg::T0);
+        let offset = *self.offset_table.get(&store.dest()).unwrap();
+        emit_sw(self.asm, value_reg, offset, Reg::SP);
+    }
+
+    fn build_load(&mut self, load: &Load, this: Value) {
+        self.load_to_reg_no_x0(load.src(), Reg::T0);
+        let offset = *self.offset_table.get(&this).unwrap();
+        emit_sw(self.asm, Reg::T0, offset, Reg::SP);
     }
 }
 
@@ -87,133 +227,8 @@ impl GenerateAsm for FunctionData {
         writeln!(asm, "\t.globl {name}").unwrap();
         writeln!(asm, "{name}:").unwrap();
 
-        let mut register_map: HashMap<Value, Reg> = HashMap::new();
-
-        for (_, node) in self.layout().bbs() {
-            for &inst in node.insts().keys() {
-                let value_data = self.dfg().value(inst);
-
-                match value_data.kind() {
-                    ValueKind::Binary(bin) => {
-                        generate_binary(self, asm, bin, inst, &mut register_map)
-                    }
-                    ValueKind::Return(ret) => generate_return(self, asm, ret, &mut register_map),
-                    _ => todo!(),
-                }
-            }
-        }
-    }
-}
-
-fn generate_binary(
-    func: &FunctionData,
-    asm: &mut String,
-    bin: &Binary,
-    this: Value,
-    register_map: &mut HashMap<Value, Reg>,
-) {
-    let result = alloc_tmp_reg(register_map, this);
-    let lhs_reg = load_to_reg(asm, register_map, func, bin.lhs(), Some(result));
-    let rhs_reg = load_to_reg(asm, register_map, func, bin.rhs(), None);
-
-    match bin.op() {
-        BinaryOp::Eq => match (lhs_reg, rhs_reg) {
-            (Reg::X0, Reg::X0) => emit_li(asm, result, 1),
-            (Reg::X0, reg) | (reg, Reg::X0) => emit_seqz(asm, result, reg),
-            (lhs, rhs) => {
-                emit_xor(asm, result, lhs, rhs);
-                emit_seqz(asm, result, result);
-            }
-        },
-        BinaryOp::Sub => match (lhs_reg, rhs_reg) {
-            (Reg::X0, Reg::X0) => emit_li(asm, result, 0),
-            (lhs, rhs) => emit_sub(asm, result, lhs, rhs),
-        },
-        BinaryOp::Add => match (lhs_reg, rhs_reg) {
-            (Reg::X0, Reg::X0) => emit_li(asm, result, 0),
-            (lhs, rhs) => emit_add(asm, result, lhs, rhs),
-        },
-        BinaryOp::Mul => match (lhs_reg, rhs_reg) {
-            (Reg::X0, _) | (_, Reg::X0) => emit_li(asm, result, 0),
-            (lhs, rhs) => emit_mul(asm, result, lhs, rhs),
-        },
-        BinaryOp::Div => match (lhs_reg, rhs_reg) {
-            (Reg::X0, _) => emit_li(asm, result, 0),
-            (lhs, rhs) => emit_div(asm, result, lhs, rhs),
-        }, // What about division by zero?
-        BinaryOp::Mod => match (lhs_reg, rhs_reg) {
-            (Reg::X0, _) => emit_li(asm, result, 0),
-            (lhs, rhs) => emit_rem(asm, result, lhs, rhs),
-        },
-        BinaryOp::Le => {
-            emit_sgt(asm, result, lhs_reg, rhs_reg);
-            emit_seqz(asm, result, result);
-        }
-        BinaryOp::Ge => {
-            emit_slt(asm, result, lhs_reg, rhs_reg);
-            emit_seqz(asm, result, result);
-        }
-        BinaryOp::Lt => emit_slt(asm, result, lhs_reg, rhs_reg),
-        BinaryOp::Gt => emit_sgt(asm, result, lhs_reg, rhs_reg),
-        BinaryOp::And => match (lhs_reg, rhs_reg) {
-            (Reg::X0, _) | (_, Reg::X0) => emit_li(asm, result, 0),
-            (lhs, rhs) => {
-                emit_and(asm, result, lhs, rhs);
-            }
-        },
-        BinaryOp::Or => emit_or(asm, result, lhs_reg, rhs_reg),
-        BinaryOp::NotEq => {
-            emit_xor(asm, result, lhs_reg, rhs_reg);
-            emit_snez(asm, result, result);
-        }
-        _ => todo!(),
-    }
-}
-
-fn generate_return(
-    func: &FunctionData,
-    asm: &mut String,
-    ret: &Return,
-    register_map: &mut HashMap<Value, Reg>,
-) {
-    if let Some(operand) = ret.value() {
-        let reg = load_to_reg(asm, register_map, func, operand, None);
-        emit_mv(asm, Reg::A0, reg)
-    }
-    emit_ret(asm);
-}
-
-fn alloc_tmp_reg(map: &mut HashMap<Value, Reg>, val: Value) -> Reg {
-    let len = map.len();
-    let reg = Reg::TEMP_REGS[len];
-    map.insert(val, reg);
-    reg
-}
-
-fn load_to_reg(
-    asm: &mut String,
-    map: &mut HashMap<Value, Reg>,
-    func: &FunctionData,
-    val: Value,
-    fallback: Option<Reg>,
-) -> Reg {
-    if let Some(&reg) = map.get(&val) {
-        return reg;
-    }
-
-    match func.dfg().value(val).kind() {
-        ValueKind::Integer(i) if i.value() == 0 => Reg::X0,
-        ValueKind::Integer(i) => {
-            if let Some(reg) = fallback {
-                emit_li(asm, reg, i.value());
-                reg
-            } else {
-                let tmp = alloc_tmp_reg(map, val);
-                emit_li(asm, tmp, i.value());
-                tmp
-            }
-        }
-        _ => panic!("load_to_reg: unknown value kind"),
+        let mut frame_layout = FunctionAsmBuilder::from(self, asm);
+        frame_layout.build();
     }
 }
 
@@ -275,4 +290,16 @@ fn emit_and(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
 
 fn emit_or(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
     writeln!(asm, "\tor {target}, {r1}, {r2}").unwrap();
+}
+
+fn emit_addi(asm: &mut String, target: Reg, r1: Reg, im: i32) {
+    writeln!(asm, "\taddi {target}, {r1}, {im}").unwrap();
+}
+
+fn emit_lw(asm: &mut String, target: Reg, offset: i32, source: Reg) {
+    writeln!(asm, "\tlw {target}, {offset}({source})").unwrap();
+}
+
+fn emit_sw(asm: &mut String, source: Reg, offset: i32, target: Reg) {
+    writeln!(asm, "\tsw {source}, {offset}({target})").unwrap();
 }

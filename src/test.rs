@@ -19,7 +19,7 @@ fn parse_test() {
 fn ir_gen_test() {
     let ast = sysy::CompUnitParser::new().parse(r"
         int main() {
-            const int x = 2 + (3 * !0);
+            const int y = 2 + (3 * !0);
             int x = 1;
             x = 6 + 8 + y; 
             return x;
@@ -33,7 +33,9 @@ fn ir_gen_test() {
 fn asm_gen_test() {
     let ast = sysy::CompUnitParser::new().parse(r"
         int main() {
-            return 1 + 2 * (!3 || 4) < 5 != 6 && -7;
+            int x = 10;
+            x = x + 1;
+            return x;
         }
     ").unwrap();
     let program = ast.dump().unwrap();
