@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::format};
+use std::collections::HashMap;
 
 use crate::err::CompileError::DuplicateDefinition;
 
@@ -13,9 +13,10 @@ enum Symbol {
 
 pub struct FunctionIRBuilder<'a> {
     func: &'a mut FunctionData,
-    curr_bb: BasicBlock,
+    curr_bb: Option<BasicBlock>,
     sym_tables: Vec<HashMap<String, Symbol>>,
     scope_id: i32,
+    block_id: i32,
 }
 
 impl<'a> FunctionIRBuilder<'a> {
@@ -24,19 +25,23 @@ impl<'a> FunctionIRBuilder<'a> {
         push_bb!(func, entry);
         FunctionIRBuilder {
             func,
-            curr_bb: entry,
+            curr_bb: Some(entry),
             sym_tables: vec![HashMap::new()],
             scope_id: 1,
+            block_id: 1,
         }
     }
 
     pub fn build_block(&mut self, block: &Block) -> Result<(), CompileError> {
         for item in &block.items {
-            match item {
-                BlockItem::Stmt(stmt) => self.build_stmt(stmt)?,
-                BlockItem::Decl(decl) => self.build_decl(decl)?,
+            if self.curr_bb.is_some() {
+                match item {
+                    BlockItem::Stmt(stmt) => self.build_stmt(stmt)?,
+                    BlockItem::Decl(decl) => self.build_decl(decl)?,
+                }
             }
         }
+
         Ok(())
     }
 
@@ -45,21 +50,9 @@ impl<'a> FunctionIRBuilder<'a> {
             Stmt::Return(exp) => {
                 let value = self.build_exp(exp)?;
                 let ret = new_value!(self.func).ret(Some(value));
-                push_inst!(self.func, self.curr_bb, ret);
+                push_inst!(self.func, self.curr_bb.take().unwrap(), ret);
             }
-            Stmt::Assign(lval, exp) => {
-                if let Exp::Identifier(id) = lval {
-                    let var = self.get_symbol(id).and_then(|sym| match sym {
-                        Symbol::Const(_) => Err(CompileError::AssigningToNonLVal(id.to_string())),
-                        Symbol::Var(value) => Ok(*value),
-                    })?;
-                    let val = self.build_exp(exp)?;
-                    let store = new_value!(self.func).store(val, var);
-                    push_inst!(self.func, self.curr_bb, store);
-                } else {
-                    return Err(CompileError::AssigningToNonLVal(format!("{:?}", stmt)));
-                }
-            }
+            Stmt::Assign(lval, exp) => self.build_assign_stmt(lval, exp, stmt)?,
             Stmt::Block(block) => {
                 self.push_scope();
                 self.build_block(block)?;
@@ -67,8 +60,73 @@ impl<'a> FunctionIRBuilder<'a> {
             }
             Stmt::Exp(Some(exp)) => self.build_exp(exp).map(|_| ())?, // Intentionally ignoring the return value
             Stmt::Exp(None) => {}
+            Stmt::If(pred, conseq, alt) => self.build_if_stmt(pred, conseq, alt)?,
         }
         Ok(())
+    }
+
+    fn build_assign_stmt(
+        &mut self,
+        lval: &Exp,
+        exp: &Exp,
+        stmt: &Stmt,
+    ) -> Result<(), CompileError> {
+        if let Exp::Identifier(id) = lval {
+            let var = self.get_symbol(id).and_then(|sym| match sym {
+                Symbol::Const(_) => Err(CompileError::AssigningToNonLVal(id.to_string())),
+                Symbol::Var(value) => Ok(*value),
+            })?;
+            let val = self.build_exp(exp)?;
+            let store = new_value!(self.func).store(val, var);
+            push_inst!(self.func, self.curr_bb.unwrap(), store);
+        } else {
+            return Err(CompileError::AssigningToNonLVal(format!("{:?}", stmt)));
+        }
+        Ok(())
+    }
+
+    fn build_if_stmt(
+        &mut self,
+        pred: &Exp,
+        conseq: &Box<Stmt>,
+        alt: &Option<Box<Stmt>>,
+    ) -> Result<(), CompileError> {
+        let pred_value = self.build_exp(pred)?;
+        let then_block = self.push_basic_block("then");
+        let else_block = alt.as_ref().map(|_| self.push_basic_block("else"));
+        let end_block = self.push_basic_block("end");
+        let branch =
+            new_value!(self.func).branch(pred_value, then_block, else_block.unwrap_or(end_block));
+        push_inst!(self.func, self.curr_bb.unwrap(), branch);
+
+        self.block_id += 1;
+
+        self.curr_bb = Some(then_block);
+        self.build_stmt(conseq)?;
+        self.push_jump_if_open(end_block);
+
+        if let Some(alt_stmt) = alt {
+            self.curr_bb = else_block;
+            self.build_stmt(alt_stmt)?;
+            self.push_jump_if_open(end_block);
+        }
+
+        self.curr_bb = Some(end_block);
+        Ok(())
+    }
+
+    fn push_jump_if_open(&mut self, target: BasicBlock) {
+        if let Some(curr_bb) = self.curr_bb {
+            let jump = new_value!(self.func).jump(target);
+            push_inst!(self.func, curr_bb, jump);
+        }
+    }
+
+    fn push_basic_block(&mut self, name: &str) -> BasicBlock {
+        let block_name = self.mangle_block(name);
+        let block = new_bb!(self.func).basic_block(Some(block_name));
+        push_bb!(self.func, block);
+        block
     }
 
     fn build_decl(&mut self, decl: &Decl) -> Result<(), CompileError> {
@@ -92,11 +150,11 @@ impl<'a> FunctionIRBuilder<'a> {
                         .insert(var_def.ident.clone(), Symbol::Var(alloc));
                     let mangled_id = self.mangle_identifier(&var_def.ident);
                     self.func.dfg_mut().set_value_name(alloc, Some(mangled_id));
-                    push_inst!(self.func, self.curr_bb, alloc);
+                    push_inst!(self.func, self.curr_bb.unwrap(), alloc);
                     if let Some(init_val_exp) = &var_def.init_val {
                         let init_val = self.build_exp(init_val_exp)?;
                         let store = new_value!(self.func).store(init_val, alloc);
-                        push_inst!(self.func, self.curr_bb, store);
+                        push_inst!(self.func, self.curr_bb.unwrap(), store);
                     }
                 }
             }
@@ -165,6 +223,10 @@ impl<'a> FunctionIRBuilder<'a> {
         format!("@{}_{}", id, self.scope_id)
     }
 
+    fn mangle_block(&self, id: &str) -> String {
+        format!("%{}_{}", id, self.block_id)
+    }
+
     fn define_symbol(&mut self, name: String, symbol: Symbol) -> Result<(), CompileError> {
         if let Entry::Vacant(entry) = self.sym_tables.last_mut().unwrap().entry(name.to_string()) {
             entry.insert(symbol);
@@ -181,7 +243,7 @@ impl<'a> FunctionIRBuilder<'a> {
                 Symbol::Const(n) => Ok(new_value!(self.func).integer(n)),
                 Symbol::Var(value) => {
                     let load = new_value!(self.func).load(value);
-                    push_inst!(self.func, self.curr_bb, load);
+                    push_inst!(self.func, self.curr_bb.unwrap(), load);
                     Ok(load)
                 }
             },
@@ -191,14 +253,14 @@ impl<'a> FunctionIRBuilder<'a> {
                     UnaryOp::Not => {
                         let zero = new_value!(self.func).integer(0);
                         let eq = new_value!(self.func).binary(BinaryOp::Eq, operand_val, zero);
-                        push_inst!(self.func, self.curr_bb, eq);
+                        push_inst!(self.func, self.curr_bb.unwrap(), eq);
                         Ok(eq)
                     }
                     UnaryOp::Plus => Ok(operand_val),
                     UnaryOp::Minus => {
                         let zero = new_value!(self.func).integer(0);
                         let sub = new_value!(self.func).binary(BinaryOp::Sub, zero, operand_val);
-                        push_inst!(self.func, self.curr_bb, sub);
+                        push_inst!(self.func, self.curr_bb.unwrap(), sub);
                         Ok(sub)
                     }
                 }
@@ -211,14 +273,14 @@ impl<'a> FunctionIRBuilder<'a> {
                     BinOp::Or | BinOp::And => {
                         let lhs_snez = new_value!(self.func).binary(BinaryOp::NotEq, lhs_val, zero);
                         let rhs_snez = new_value!(self.func).binary(BinaryOp::NotEq, rhs_val, zero);
-                        push_insts!(self.func, self.curr_bb, lhs_snez, rhs_snez);
+                        push_insts!(self.func, self.curr_bb.unwrap(), lhs_snez, rhs_snez);
                         (lhs_snez, rhs_snez)
                     }
                     _ => (lhs_val, rhs_val),
                 };
                 let binary_op = operator.to_koopa_ir_binary_op();
                 let binary = new_value!(self.func).binary(binary_op, lhs, rhs);
-                push_inst!(self.func, self.curr_bb, binary);
+                push_inst!(self.func, self.curr_bb.unwrap(), binary);
                 Ok(binary)
             }
         }

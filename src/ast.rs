@@ -91,7 +91,8 @@ pub enum Stmt {
     Return(Exp),
     Assign(Exp, Exp),
     Block(Block),
-    Exp(Option<Exp>)
+    Exp(Option<Exp>),
+    If(Exp, Box<Stmt>, Option<Box<Stmt>>)
 }
 
 #[derive(Debug)]

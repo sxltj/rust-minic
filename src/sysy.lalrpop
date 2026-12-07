@@ -33,11 +33,22 @@ BlockItem: BlockItem = {
     <Stmt> => BlockItem::Stmt(<>)
 }
 
-Stmt: Stmt = {
+SimpleStmt: Stmt = {
     <lv: LVal> "=" <exp: Exp> ";" => Stmt::Assign(<>),
     <exp: Exp?> ";" => Stmt::Exp(<>),
     <block: Block> => Stmt::Block(<>),
-    "return" <exp: Exp> ";" => Stmt::Return(<>)
+    "return" <exp: Exp> ";" => Stmt::Return(<>),
+}
+
+Stmt: Stmt = {
+    SimpleStmt,
+    "if" "(" <pred: Exp> ")" <conseq: Stmt> => Stmt::If(pred, Box::new(conseq), None),
+    "if" "(" <pred: Exp> ")" <conseq: WithElse> "else" <alt: Stmt> => Stmt::If(pred, Box::new(conseq), Some(Box::new(alt)))
+}
+
+WithElse: Stmt = {
+    "if" "(" <pred: Exp> ")" <conseq: WithElse> "else" <alt: WithElse> => Stmt::If(pred, Box::new(conseq), Some(Box::new(alt))),
+    SimpleStmt
 }
 
 Number: Exp = <IntConst> => Exp::Number(<>);

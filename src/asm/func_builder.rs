@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
-use koopa::ir::{FunctionData, Value, ValueKind};
 use super::*;
+use koopa::ir::{
+    BasicBlock, FunctionData, Value, ValueKind,
+    values::{Branch, Jump},
+};
 
 pub struct FunctionAsmBuilder<'a> {
     offset_table: HashMap<Value, i32>,
@@ -22,7 +25,7 @@ impl<'a> FunctionAsmBuilder<'a> {
                     offset += 4;
                 }
             }
-        } 
+        }
 
         // Align to 16 bytes
         offset = (offset + 15) / 16 * 16;
@@ -39,7 +42,11 @@ impl<'a> FunctionAsmBuilder<'a> {
         // Emit prologue
         emit_addi(self.asm, Reg::SP, Reg::SP, -self.frame_size);
         // Emit instructions
-        for (_, node) in self.func.layout().bbs() {
+        for (bb, node) in self.func.layout().bbs() {
+            if self.func.layout().entry_bb().unwrap() != *bb {
+                writeln!(self.asm, "{}:", self.gen_block_name(*bb)).unwrap();
+            }
+            
             for &value in node.insts().keys() {
                 let value_data = self.func.dfg().value(value);
 
@@ -51,10 +58,34 @@ impl<'a> FunctionAsmBuilder<'a> {
                     ValueKind::Load(load) => self.build_load(load, value),
                     ValueKind::Store(store) => self.build_store(store),
                     ValueKind::Alloc(_) => (),
+                    ValueKind::Branch(branch) => self.build_branch(branch),
+                    ValueKind::Jump(jump) => self.build_jump(jump),
                     _ => todo!(),
                 }
             }
         }
+    }
+
+    fn build_jump(&mut self, jump: &Jump) {
+        emit_j(self.asm, &self.gen_block_name(jump.target()));
+    }
+
+    fn build_branch(&mut self, branch: &Branch) {
+        self.load_to_reg_no_x0(branch.cond(), Reg::T0);
+        emit_bnez(self.asm, Reg::T0, &self.gen_block_name(branch.true_bb()));
+        emit_j(self.asm, &self.gen_block_name(branch.false_bb()));
+    }
+
+    fn gen_block_name(&self, block: BasicBlock) -> String {
+        self.func
+            .dfg()
+            .bb(block)
+            .name()
+            .as_deref()
+            .unwrap()
+            .strip_prefix(['%', '@'])
+            .unwrap()
+            .to_string()
     }
 
     /// Load `value` to `target` register with the exception of `value` being the integer 0.

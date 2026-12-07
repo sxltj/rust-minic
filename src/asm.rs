@@ -146,3 +146,11 @@ fn emit_lw(asm: &mut String, target: Reg, offset: i32, source: Reg) {
 fn emit_sw(asm: &mut String, source: Reg, offset: i32, target: Reg) {
     writeln!(asm, "\tsw {source}, {offset}({target})").unwrap();
 }
+
+fn emit_bnez(asm: &mut String, source: Reg, branch: &str) {
+    writeln!(asm, "\tbnez {source}, {branch}").unwrap();
+}
+
+fn emit_j(asm: &mut String, branch: &str) {
+    writeln!(asm, "\tj {branch}").unwrap();
+}
