@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt::format};
+
+use crate::err::CompileError::DuplicateDefinition;
 
 use super::*;
 use koopa::ir::{BasicBlock, FunctionData, Value};
@@ -12,7 +14,8 @@ enum Symbol {
 pub struct FunctionIRBuilder<'a> {
     func: &'a mut FunctionData,
     curr_bb: BasicBlock,
-    sym_table: HashMap<String, Symbol>,
+    sym_tables: Vec<HashMap<String, Symbol>>,
+    scope_id: i32,
 }
 
 impl<'a> FunctionIRBuilder<'a> {
@@ -22,7 +25,8 @@ impl<'a> FunctionIRBuilder<'a> {
         FunctionIRBuilder {
             func,
             curr_bb: entry,
-            sym_table: HashMap::new(),
+            sym_tables: vec![HashMap::new()],
+            scope_id: 1,
         }
     }
 
@@ -56,6 +60,13 @@ impl<'a> FunctionIRBuilder<'a> {
                     return Err(CompileError::AssigningToNonLVal(format!("{:?}", stmt)));
                 }
             }
+            Stmt::Block(block) => {
+                self.push_scope();
+                self.build_block(block)?;
+                self.pop_scope();
+            }
+            Stmt::Exp(Some(exp)) => self.build_exp(exp).map(|_| ())?, // Intentionally ignoring the return value
+            Stmt::Exp(None) => {}
         }
         Ok(())
     }
@@ -65,33 +76,28 @@ impl<'a> FunctionIRBuilder<'a> {
             Decl::ConstDecl(const_defs) => {
                 for const_def in const_defs {
                     let value = self.eval_const_exp(&const_def.init_val)?;
-                    if let Entry::Vacant(entry) = self.sym_table.entry(const_def.ident.clone()) {
-                        entry.insert(Symbol::Const(value));
-                    } else {
-                        return Err(CompileError::DuplicateDefinition(
-                            const_def.ident.to_string(),
-                        ));
-                    }
+                    self.define_symbol(const_def.ident.clone(), Symbol::Const(value))?;
                 }
             }
             Decl::VarDecl(var_defs) => {
                 for var_def in var_defs {
-                    if self.sym_table.contains_key(&var_def.ident) {
-                        return Err(CompileError::DuplicateDefinition(var_def.ident.to_string()));
+                    if self.scope_contains_symbol(&var_def.ident) {
+                        return Err(DuplicateDefinition(var_def.ident.to_string()));
                     }
 
                     let alloc = new_value!(self.func).alloc(Type::get_i32());
-                    self.func
-                        .dfg_mut()
-                        .set_value_name(alloc, Some(user_identifier(&var_def.ident)));
+                    self.sym_tables
+                        .last_mut()
+                        .unwrap()
+                        .insert(var_def.ident.clone(), Symbol::Var(alloc));
+                    let mangled_id = self.mangle_identifier(&var_def.ident);
+                    self.func.dfg_mut().set_value_name(alloc, Some(mangled_id));
                     push_inst!(self.func, self.curr_bb, alloc);
                     if let Some(init_val_exp) = &var_def.init_val {
                         let init_val = self.build_exp(init_val_exp)?;
                         let store = new_value!(self.func).store(init_val, alloc);
                         push_inst!(self.func, self.curr_bb, store);
                     }
-                    self.sym_table
-                        .insert(var_def.ident.to_string(), Symbol::Var(alloc));
                 }
             }
         }
@@ -111,7 +117,7 @@ impl<'a> FunctionIRBuilder<'a> {
                 UnaryOp::Not => self
                     .eval_const_exp(operand)
                     .map(|result| i32::from(result == 0)),
-            }
+            },
             Exp::Binary { operator, lhs, rhs } => {
                 let lhs_val = self.eval_const_exp(lhs)?;
                 let rhs_val = self.eval_const_exp(rhs)?;
@@ -135,9 +141,37 @@ impl<'a> FunctionIRBuilder<'a> {
     }
 
     fn get_symbol(&self, symbol: &str) -> Result<&Symbol, CompileError> {
-        self.sym_table
-            .get(symbol)
-            .ok_or(CompileError::UndefinedSymbol(symbol.to_string()))
+        self.sym_tables
+            .iter()
+            .rev()
+            .find_map(|table| table.get(symbol))
+            .ok_or_else(|| CompileError::UndefinedSymbol(symbol.to_string()))
+    }
+
+    fn scope_contains_symbol(&self, symbol: &str) -> bool {
+        self.sym_tables.last().unwrap().contains_key(symbol)
+    }
+
+    fn push_scope(&mut self) {
+        self.sym_tables.push(HashMap::new());
+        self.scope_id += 1;
+    }
+
+    fn pop_scope(&mut self) {
+        self.sym_tables.pop();
+    }
+
+    fn mangle_identifier(&self, id: &str) -> String {
+        format!("@{}_{}", id, self.scope_id)
+    }
+
+    fn define_symbol(&mut self, name: String, symbol: Symbol) -> Result<(), CompileError> {
+        if let Entry::Vacant(entry) = self.sym_tables.last_mut().unwrap().entry(name.to_string()) {
+            entry.insert(symbol);
+        } else {
+            return Err(CompileError::DuplicateDefinition(name));
+        }
+        Ok(())
     }
 
     fn build_exp(&mut self, exp: &Exp) -> Result<Value, CompileError> {

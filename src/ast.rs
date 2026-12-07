@@ -90,6 +90,8 @@ pub struct VarDef {
 pub enum Stmt {
     Return(Exp),
     Assign(Exp, Exp),
+    Block(Block),
+    Exp(Option<Exp>)
 }
 
 #[derive(Debug)]

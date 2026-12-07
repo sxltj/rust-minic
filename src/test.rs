@@ -19,10 +19,12 @@ fn parse_test() {
 fn ir_gen_test() {
     let ast = sysy::CompUnitParser::new().parse(r"
         int main() {
-            const int y = 2 + (3 * !0);
-            int x = 1;
-            x = 6 + 8 + y; 
-            return x;
+            int a = 1;
+            {
+                a = 2;
+                int a = 3;
+            }
+            return a;
         }
     ").unwrap();
     let program = ast.dump().unwrap();
