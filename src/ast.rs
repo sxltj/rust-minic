@@ -110,7 +110,7 @@ pub enum Exp {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum BinOp {
     Plus,
     Minus,

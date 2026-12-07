@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{alloc::alloc, collections::HashMap};
 
 use crate::err::CompileError::DuplicateDefinition;
 
@@ -189,10 +189,10 @@ impl<'a> FunctionIRBuilder<'a> {
                     BinOp::Lt => Ok(i32::from(lhs_val < rhs_val)),
                     BinOp::Gt => Ok(i32::from(lhs_val > rhs_val)),
                     BinOp::Ge => Ok(i32::from(lhs_val >= rhs_val)),
-                    BinOp::And => Ok(i32::from(lhs_val != 0 && rhs_val != 0)),
-                    BinOp::Or => Ok(i32::from(lhs_val != 0 || rhs_val != 0)),
                     BinOp::Eq => Ok(i32::from(lhs_val == rhs_val)),
                     BinOp::Ne => Ok(i32::from(lhs_val != rhs_val)),
+                    BinOp::And => Ok(i32::from(lhs_val != 0 && rhs_val != 0)),
+                    BinOp::Or => Ok(i32::from(lhs_val != 0 || rhs_val != 0)),
                 }
             }
         }
@@ -236,6 +236,48 @@ impl<'a> FunctionIRBuilder<'a> {
         Ok(())
     }
 
+    fn build_short_circuit(
+        &mut self,
+        operator: BinOp,
+        lhs: &Exp,
+        rhs: &Exp,
+    ) -> Result<Value, CompileError> {
+        let result = new_value!(self.func).alloc(Type::get_i32());
+        let init_val = i32::from(matches!(operator, BinOp::Or));
+        let init_val = new_value!(self.func).integer(init_val);
+        let store = new_value!(self.func).store(init_val, result);
+        push_insts!(self.func, self.curr_bb.unwrap(), result, store);
+        let lhs_val = self.build_exp(lhs)?;
+
+        let then_block_name = self.mangle_block("sc_then");
+        let then_block = new_bb!(self.func).basic_block(Some(then_block_name));
+        let end_block_name = self.mangle_block("sc_end");
+        let end_block = new_bb!(self.func).basic_block(Some(end_block_name));
+        let branch = if matches!(operator, BinOp::Or) {
+            new_value!(self.func).branch(lhs_val, end_block, then_block)
+        } else {
+            new_value!(self.func).branch(lhs_val, then_block, end_block)
+        };
+        push_inst!(self.func, self.curr_bb.unwrap(), branch);
+        push_bb!(self.func, then_block);
+        push_bb!(self.func, end_block);
+        self.block_id += 1;
+
+        self.curr_bb = Some(then_block);
+        let rhs_val = self.build_exp(rhs)?;
+        let zero = new_value!(self.func).integer(0);
+        let rhs_bool = new_value!(self.func).binary(BinaryOp::NotEq, rhs_val, zero);
+        let store2 = new_value!(self.func).store(rhs_bool, result);
+        let jump  = new_value!(self.func).jump(end_block);
+        push_insts!(self.func, self.curr_bb.unwrap(), rhs_bool, store2, jump);
+
+        self.curr_bb = Some(end_block);
+        let load_final_value = new_value!(self.func).load(result);
+        push_inst!(self.func, self.curr_bb.unwrap(), load_final_value);
+
+        Ok(load_final_value)
+    }
+
     fn build_exp(&mut self, exp: &Exp) -> Result<Value, CompileError> {
         match exp {
             Exp::Number(n) => Ok(new_value!(self.func).integer(*n)),
@@ -265,6 +307,11 @@ impl<'a> FunctionIRBuilder<'a> {
                     }
                 }
             }
+            Exp::Binary {
+                operator: operator @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+            } => self.build_short_circuit(*operator, lhs, rhs),
             Exp::Binary { operator, lhs, rhs } => {
                 let lhs_val = self.build_exp(lhs)?;
                 let rhs_val = self.build_exp(rhs)?;
