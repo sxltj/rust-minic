@@ -38,16 +38,20 @@ SimpleStmt: Stmt = {
     <exp: Exp?> ";" => Stmt::Exp(<>),
     <block: Block> => Stmt::Block(<>),
     "return" <exp: Exp> ";" => Stmt::Return(<>),
+    "break" ";" => Stmt::Break,
+    "continue" ";" => Stmt::Continue,
 }
 
 Stmt: Stmt = {
     SimpleStmt,
     "if" "(" <pred: Exp> ")" <conseq: Stmt> => Stmt::If(pred, Box::new(conseq), None),
-    "if" "(" <pred: Exp> ")" <conseq: WithElse> "else" <alt: Stmt> => Stmt::If(pred, Box::new(conseq), Some(Box::new(alt)))
+    "if" "(" <pred: Exp> ")" <conseq: WithElse> "else" <alt: Stmt> => Stmt::If(pred, Box::new(conseq), Some(Box::new(alt))),
+    "while" "(" <pred: Exp>  ")" <body: Stmt> => Stmt::While(pred, Box::new(body)),
 }
 
 WithElse: Stmt = {
     "if" "(" <pred: Exp> ")" <conseq: WithElse> "else" <alt: WithElse> => Stmt::If(pred, Box::new(conseq), Some(Box::new(alt))),
+    "while" "("<pred: Exp> ")" <body: WithElse> => Stmt::While(pred, Box::new(body)),
     SimpleStmt
 }
 

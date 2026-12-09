@@ -9,6 +9,7 @@ pub mod err {
         UndefinedSymbol(String),
         AssigningNonConstantToConstant(String),
         AssigningToNonLVal(String),
+        BreakOrContinueOutsideLoop
     }
 
     impl Display for CompileError {
@@ -18,6 +19,7 @@ pub mod err {
                 CompileError::UndefinedSymbol(sym) => write!(f, "Undefined symbol: {sym}"), 
                 CompileError::AssigningNonConstantToConstant(sym) => write!(f, "Assigning non-constant value to constant: {sym}"),
                 CompileError::AssigningToNonLVal(sym) => write!(f, "Assigning to a non-lval: {sym}"),
+                CompileError::BreakOrContinueOutsideLoop => writeln!(f, "Invalid break or continue: not inside a loop")
             }
         }
     }

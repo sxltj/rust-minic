@@ -92,7 +92,10 @@ pub enum Stmt {
     Assign(Exp, Exp),
     Block(Block),
     Exp(Option<Exp>),
-    If(Exp, Box<Stmt>, Option<Box<Stmt>>)
+    If(Exp, Box<Stmt>, Option<Box<Stmt>>),
+    While(Exp, Box<Stmt>),
+    Break,
+    Continue,
 }
 
 #[derive(Debug)]

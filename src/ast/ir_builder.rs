@@ -1,4 +1,4 @@
-use std::{alloc::alloc, collections::HashMap};
+use std::collections::HashMap;
 
 use crate::err::CompileError::DuplicateDefinition;
 
@@ -11,12 +11,20 @@ enum Symbol {
     Var(Value),
 }
 
+#[derive(Copy, Clone)]
+struct LoopTarget {
+    loop_entry: BasicBlock,
+    loop_end: BasicBlock,
+}
+
 pub struct FunctionIRBuilder<'a> {
     func: &'a mut FunctionData,
+    // curr_bb: Some(_) if the next instruction can be inserted, None if the current block terminated.
     curr_bb: Option<BasicBlock>,
     sym_tables: Vec<HashMap<String, Symbol>>,
     scope_id: i32,
     block_id: i32,
+    loop_stack: Vec<LoopTarget>,
 }
 
 impl<'a> FunctionIRBuilder<'a> {
@@ -29,16 +37,23 @@ impl<'a> FunctionIRBuilder<'a> {
             sym_tables: vec![HashMap::new()],
             scope_id: 1,
             block_id: 1,
+            loop_stack: Vec::new(),
         }
     }
 
     pub fn build_block(&mut self, block: &Block) -> Result<(), CompileError> {
         for item in &block.items {
-            if self.curr_bb.is_some() {
-                match item {
-                    BlockItem::Stmt(stmt) => self.build_stmt(stmt)?,
-                    BlockItem::Decl(decl) => self.build_decl(decl)?,
-                }
+            // We leave these dead blocks intact for now
+            // Further CFG analysis can be done
+            if self.curr_bb.is_none() {
+                let dead_block = new_bb!(self.func).basic_block(None);
+                push_bb!(self.func, dead_block);
+                self.curr_bb = Some(dead_block);
+            }
+
+            match item {
+                BlockItem::Stmt(stmt) => self.build_stmt(stmt)?,
+                BlockItem::Decl(decl) => self.build_decl(decl)?,
             }
         }
 
@@ -61,7 +76,61 @@ impl<'a> FunctionIRBuilder<'a> {
             Stmt::Exp(Some(exp)) => self.build_exp(exp).map(|_| ())?, // Intentionally ignoring the return value
             Stmt::Exp(None) => {}
             Stmt::If(pred, conseq, alt) => self.build_if_stmt(pred, conseq, alt)?,
+            Stmt::While(pred, body) => self.build_while_stmt(pred, body)?,
+            Stmt::Break => self.build_break_stmt()?,
+            Stmt::Continue => self.build_continue_stmt()?,
         }
+        Ok(())
+    }
+
+    fn build_break_stmt(&mut self) -> Result<(), CompileError> {
+        let LoopTarget { loop_end, .. } = self
+            .loop_stack
+            .pop()
+            .ok_or_else(|| CompileError::BreakOrContinueOutsideLoop)?;
+
+        self.push_jump(loop_end);
+        self.curr_bb = None;
+
+        Ok(())
+    }
+
+    fn build_continue_stmt(&mut self) -> Result<(), CompileError> {
+        let LoopTarget { loop_entry, .. } = self
+            .loop_stack
+            .pop()
+            .ok_or_else(|| CompileError::BreakOrContinueOutsideLoop)?;
+
+        self.push_jump(loop_entry);
+        self.curr_bb = None;
+        
+        Ok(())
+    }
+
+    fn build_while_stmt(&mut self, pred: &Exp, body: &Stmt) -> Result<(), CompileError> {
+        let loop_entry = self.push_basic_block("loop_entry");
+        let loop_body = self.push_basic_block("loop_body");
+        let loop_end = self.push_basic_block("loop_end");
+        let jump_to_end = new_value!(self.func).jump(loop_entry);
+        push_inst!(self.func, self.curr_bb.unwrap(), jump_to_end); 
+        self.block_id += 1;
+
+        self.curr_bb = Some(loop_entry);
+        let loop_cond = self.build_exp(pred)?;
+        let branch = new_value!(self.func).branch(loop_cond, loop_body, loop_end);
+        push_inst!(self.func, self.curr_bb.unwrap(), branch);
+        
+        self.loop_stack.push(LoopTarget {
+            loop_entry,
+            loop_end,
+        });
+        self.curr_bb = Some(loop_body);
+        self.build_stmt(body)?;
+        self.push_jump(loop_entry);
+
+        self.curr_bb = Some(loop_end);
+//        self.loop_stack.pop();
+
         Ok(())
     }
 
@@ -94,7 +163,7 @@ impl<'a> FunctionIRBuilder<'a> {
         let pred_value = self.build_exp(pred)?;
         let then_block = self.push_basic_block("then");
         let else_block = alt.as_ref().map(|_| self.push_basic_block("else"));
-        let end_block = self.push_basic_block("end");
+        let end_block = self.push_basic_block("if_end");
         let branch =
             new_value!(self.func).branch(pred_value, then_block, else_block.unwrap_or(end_block));
         push_inst!(self.func, self.curr_bb.unwrap(), branch);
@@ -103,19 +172,19 @@ impl<'a> FunctionIRBuilder<'a> {
 
         self.curr_bb = Some(then_block);
         self.build_stmt(conseq)?;
-        self.push_jump_if_open(end_block);
+        self.push_jump(end_block);
 
         if let Some(alt_stmt) = alt {
             self.curr_bb = else_block;
             self.build_stmt(alt_stmt)?;
-            self.push_jump_if_open(end_block);
+            self.push_jump(end_block);
         }
 
         self.curr_bb = Some(end_block);
         Ok(())
     }
 
-    fn push_jump_if_open(&mut self, target: BasicBlock) {
+    fn push_jump(&mut self, target: BasicBlock) {
         if let Some(curr_bb) = self.curr_bb {
             let jump = new_value!(self.func).jump(target);
             push_inst!(self.func, curr_bb, jump);
@@ -268,7 +337,7 @@ impl<'a> FunctionIRBuilder<'a> {
         let zero = new_value!(self.func).integer(0);
         let rhs_bool = new_value!(self.func).binary(BinaryOp::NotEq, rhs_val, zero);
         let store2 = new_value!(self.func).store(rhs_bool, result);
-        let jump  = new_value!(self.func).jump(end_block);
+        let jump = new_value!(self.func).jump(end_block);
         push_insts!(self.func, self.curr_bb.unwrap(), rhs_bool, store2, jump);
 
         self.curr_bb = Some(end_block);
