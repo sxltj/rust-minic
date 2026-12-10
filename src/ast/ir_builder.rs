@@ -46,7 +46,9 @@ impl<'a> FunctionIRBuilder<'a> {
             // We leave these dead blocks intact for now
             // Further CFG analysis can be done
             if self.curr_bb.is_none() {
-                let dead_block = new_bb!(self.func).basic_block(None);
+                let dead_block = new_bb!(self.func)
+                    .basic_block(Some(format!("%dead_block_entry_{}", self.block_id)));
+                self.block_id += 1;
                 push_bb!(self.func, dead_block);
                 self.curr_bb = Some(dead_block);
             }
@@ -86,10 +88,9 @@ impl<'a> FunctionIRBuilder<'a> {
     fn build_break_stmt(&mut self) -> Result<(), CompileError> {
         let LoopTarget { loop_end, .. } = self
             .loop_stack
-            .pop()
-            .ok_or_else(|| CompileError::BreakOrContinueOutsideLoop)?;
-
-        self.push_jump(loop_end);
+            .last()
+            .ok_or(CompileError::BreakOrContinueOutsideLoop)?;
+        self.push_jump(*loop_end);
         self.curr_bb = None;
 
         Ok(())
@@ -98,12 +99,12 @@ impl<'a> FunctionIRBuilder<'a> {
     fn build_continue_stmt(&mut self) -> Result<(), CompileError> {
         let LoopTarget { loop_entry, .. } = self
             .loop_stack
-            .pop()
-            .ok_or_else(|| CompileError::BreakOrContinueOutsideLoop)?;
+            .last()
+            .ok_or(CompileError::BreakOrContinueOutsideLoop)?;
 
-        self.push_jump(loop_entry);
+        self.push_jump(*loop_entry);
         self.curr_bb = None;
-        
+
         Ok(())
     }
 
@@ -112,14 +113,14 @@ impl<'a> FunctionIRBuilder<'a> {
         let loop_body = self.push_basic_block("loop_body");
         let loop_end = self.push_basic_block("loop_end");
         let jump_to_end = new_value!(self.func).jump(loop_entry);
-        push_inst!(self.func, self.curr_bb.unwrap(), jump_to_end); 
+        push_inst!(self.func, self.curr_bb.unwrap(), jump_to_end);
         self.block_id += 1;
 
         self.curr_bb = Some(loop_entry);
         let loop_cond = self.build_exp(pred)?;
         let branch = new_value!(self.func).branch(loop_cond, loop_body, loop_end);
         push_inst!(self.func, self.curr_bb.unwrap(), branch);
-        
+
         self.loop_stack.push(LoopTarget {
             loop_entry,
             loop_end,
@@ -129,7 +130,7 @@ impl<'a> FunctionIRBuilder<'a> {
         self.push_jump(loop_entry);
 
         self.curr_bb = Some(loop_end);
-//        self.loop_stack.pop();
+        self.loop_stack.pop();
 
         Ok(())
     }
@@ -157,7 +158,7 @@ impl<'a> FunctionIRBuilder<'a> {
     fn build_if_stmt(
         &mut self,
         pred: &Exp,
-        conseq: &Box<Stmt>,
+        conseq: &Stmt,
         alt: &Option<Box<Stmt>>,
     ) -> Result<(), CompileError> {
         let pred_value = self.build_exp(pred)?;

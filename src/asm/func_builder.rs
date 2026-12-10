@@ -46,7 +46,7 @@ impl<'a> FunctionAsmBuilder<'a> {
             if self.func.layout().entry_bb().unwrap() != *bb {
                 writeln!(self.asm, "{}:", self.gen_block_name(*bb)).unwrap();
             }
-            
+
             for &value in node.insts().keys() {
                 let value_data = self.func.dfg().value(value);
 
