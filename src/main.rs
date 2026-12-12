@@ -3,12 +3,12 @@ mod test;
 
 use koopa::back::KoopaGenerator;
 use lalrpop_util::lalrpop_mod;
-use rust_minic::asm::generate_asm;
+use rust_minic::asm::{GenerateAsm, generate_asm_string};
 use rust_minic::ast;
 use std::env::args;
-use std::fs;
 use std::fs::read_to_string;
-use std::io::{Error, ErrorKind, Result};
+use std::fs::{self, File};
+use std::io::{BufWriter, Error, ErrorKind, Result, Write};
 
 // #[allow(clippy::ptr_arg)]
 #[rustfmt::skip]
@@ -32,7 +32,11 @@ fn main() -> Result<()> {
     match program {
         Ok(program) => match mode.as_str() {
             "-koopa" => KoopaGenerator::from_path(output)?.generate_on(&program),
-            "-riscv" => fs::write(output, generate_asm(&program)),
+            "-riscv" => {
+                let mut buf_writer = BufWriter::new(File::create(output)?);
+                program.generate(&mut buf_writer)?;
+                buf_writer.flush()
+            }
             _ => Err(Error::new(ErrorKind::InvalidInput, "Invalid mode")),
         },
         // Don't know what to do. Let's panic for the time being.

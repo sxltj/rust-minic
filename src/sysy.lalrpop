@@ -15,16 +15,23 @@ match {
 
 // 定义 CompUnit, 其返回值类型为 String
 // parser 在解析完成后的行为是返回 FuncDef 的值
-pub CompUnit: CompUnit = <func_def: FuncDef> => CompUnit { <> };
+pub CompUnit: CompUnit = <func_defs: FuncDef*> => CompUnit { <> };
 
 // 同上, 不解释
 FuncDef: FuncDef = {
-  <func_type: FuncType> <ident: Ident> "(" ")" <block: Block> => {
-    FuncDef { <> }
-  }
+    <func_type: FuncType> <ident: Ident> "(" <func_params: CommaOrNull<FuncParam>> ")" <block: Block> => {
+        FuncDef { <> }
+    }
 }
 
-FuncType: FuncType = "int" => FuncType::Int;
+FuncParam: FuncParam = { 
+    "int" <ident: Ident> => FuncParam { param_type: FuncParamType::Int, param_name: ident }, 
+}
+
+FuncType: FuncType = {
+    "int" => FuncType::Int,
+    "void" => FuncType::Void
+}
 
 Block: Block = "{" <items: BlockItem*> "}" => Block { <> };
 
@@ -37,7 +44,7 @@ SimpleStmt: Stmt = {
     <lv: LVal> "=" <exp: Exp> ";" => Stmt::Assign(<>),
     <exp: Exp?> ";" => Stmt::Exp(<>),
     <block: Block> => Stmt::Block(<>),
-    "return" <exp: Exp> ";" => Stmt::Return(<>),
+    "return" <exp: Exp?> ";" => Stmt::Return(<>),
     "break" ";" => Stmt::Break,
     "continue" ";" => Stmt::Continue,
 }
@@ -73,6 +80,7 @@ LVal: Exp = <Ident> => Exp::Identifier(<>);
 
 UnaryExp: Exp = {
     PrimaryExp,
+    <ident: Ident> "(" <func_args: CommaOrNull<Exp>> ")" => Exp::FunctionCall { <> },
     <op: UnaryOp> <exp: UnaryExp> => Exp::Unary { operator: op, operand: Box::new(exp) }
 }
 
@@ -173,6 +181,14 @@ ConstInitVal: Exp = Exp;
 
 Comma<T>: Vec<T> = {
     <mut v:(<T> ",")*> <e:T> => {
+        v.push(e);
+        v
+    }
+}
+
+CommaOrNull<T>: Vec<T> = {
+    => Vec::new(),
+    <mut v:(<T> ",")*> <e: T> => {
         v.push(e);
         v
     }

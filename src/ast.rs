@@ -1,8 +1,9 @@
 use std::collections::hash_map::Entry;
 
 use koopa::ir::builder_traits::{BasicBlockBuilder, LocalInstBuilder, ValueBuilder};
-use koopa::ir::{BinaryOp, Program, Type};
+use koopa::ir::{BinaryOp, Function, Program, Type, Value};
 
+use crate::ast::program_ir_builder::ProgramIRBuilder;
 use crate::err::CompileError;
 
 macro_rules! push_inst {
@@ -42,19 +43,32 @@ macro_rules! new_value {
 
 #[derive(Debug)]
 pub struct CompUnit {
-    pub func_def: FuncDef,
+    pub func_defs: Vec<FuncDef>,
 }
 
 #[derive(Debug)]
 pub struct FuncDef {
     pub func_type: FuncType,
     pub ident: String,
+    pub func_params: Vec<FuncParam>,
     pub block: Block,
 }
 
 #[derive(Debug)]
+pub struct FuncParam {
+    pub param_type: FuncParamType,
+    pub param_name: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FuncParamType {
+    Int,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum FuncType {
     Int,
+    Void,
 }
 
 #[derive(Debug)]
@@ -88,7 +102,7 @@ pub struct VarDef {
 
 #[derive(Debug)]
 pub enum Stmt {
-    Return(Exp),
+    Return(Option<Exp>),
     Assign(Exp, Exp),
     Block(Block),
     Exp(Option<Exp>),
@@ -110,6 +124,10 @@ pub enum Exp {
         operator: BinOp,
         lhs: Box<Exp>,
         rhs: Box<Exp>,
+    },
+    FunctionCall {
+        ident: String,
+        func_args: Vec<Exp>,
     },
 }
 
@@ -137,22 +155,41 @@ pub enum UnaryOp {
     Not,
 }
 
+#[derive(Copy, Clone)]
+enum Symbol {
+    Const(i32),
+    Var(Value),
+    Func(Function),
+}
+
+impl FuncType {
+    fn to_koopa_ir_type(self) -> Type {
+        match self {
+            FuncType::Int => Type::get_i32(),
+            FuncType::Void => Type::get_unit(),
+        }
+    }
+}
+
+impl FuncParamType {
+    pub fn to_koopa_ir_type(self) -> Type {
+        match self {
+            FuncParamType::Int => Type::get_i32(),
+        }
+    }
+}
+
 impl CompUnit {
     pub fn dump(&self) -> Result<Program, CompileError> {
         let mut program = Program::new();
-        let main = program.new_func_def(
-            user_identifier(&self.func_def.ident),
-            Vec::new(),
-            Type::get_i32(),
-        );
-        let mut ir_builder = ir_builder::FunctionIRBuilder::from(program.func_mut(main));
-        ir_builder.build_block(&self.func_def.block)?;
+        let mut program_builder = ProgramIRBuilder::from(&mut program);
+        program_builder.build(self)?;
         Ok(program)
     }
 }
 
 impl BinOp {
-    fn to_koopa_ir_binary_op(&self) -> BinaryOp {
+    fn to_koopa_ir_binary_op(self) -> BinaryOp {
         match self {
             BinOp::Plus => BinaryOp::Add,
             BinOp::Minus => BinaryOp::Sub,
@@ -180,4 +217,5 @@ fn temp_identifier(id: &str) -> String {
     format!("%{id}")
 }
 
-mod ir_builder;
+mod func_ir_builder;
+mod program_ir_builder;

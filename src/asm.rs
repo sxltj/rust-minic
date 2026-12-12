@@ -1,34 +1,26 @@
 use koopa::ir::values::{Binary, Load, Return, Store};
 use koopa::ir::{BinaryOp, FunctionData, Program};
-use std::fmt::{Display, Formatter, Write};
+use std::fmt::{Display, Formatter};
+use std::io::{self, Write};
 
-use crate::asm::func_builder::FunctionAsmBuilder;
+use crate::asm::func_asm_builder::FunctionAsmBuilder;
+use crate::asm::program_asm_builder::ProgramAsmBuilder;
 
-mod func_builder;
+mod func_asm_builder;
+mod program_asm_builder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Reg(&'static str);
 
 impl Reg {
-    // const TEMP_REGS: [Reg; 15] = [
-    //     Reg("t0"),
-    //     Reg("t1"),
-    //     Reg("t2"),
-    //     Reg("t3"),
-    //     Reg("t4"),
-    //     Reg("t5"),
-    //     Reg("t6"),
-    //     Reg("a0"),
-    //     Reg("a1"),
-    //     Reg("a2"),
-    //     Reg("a3"),
-    //     Reg("a4"),
-    //     Reg("a5"),
-    //     Reg("a6"),
-    //     Reg("a7"),
-    // ];
-
     const A0: Reg = Reg("a0");
+    const A1: Reg = Reg("a1");
+    const A2: Reg = Reg("a2");
+    const A3: Reg = Reg("a3");
+    const A4: Reg = Reg("a4");
+    const A5: Reg = Reg("a5");
+    const A6: Reg = Reg("a6");
+    const A7: Reg = Reg("a7");
     const X0: Reg = Reg("x0");
     const SP: Reg = Reg("sp");
     const T0: Reg = Reg("t0");
@@ -41,116 +33,111 @@ impl Display for Reg {
     }
 }
 
-pub fn generate_asm(program: &Program) -> String {
-    let mut asm = String::new();
-    program.generate(&mut asm);
-    asm
+pub fn generate_asm_string(program: &Program) -> String {
+    let mut buf = Vec::new();
+    program.generate(&mut buf).unwrap();
+    String::from_utf8(buf).unwrap()
 }
 
 pub trait GenerateAsm {
-    fn generate(&self, asm: &mut String);
+    fn generate<W: Write>(&self, asm: &mut W) -> io::Result<()>;
 }
 
 impl GenerateAsm for Program {
-    fn generate(&self, asm: &mut String) {
-        writeln!(asm, "\t.text").unwrap();
-        for &func in self.func_layout() {
-            let func_data = self.func(func);
-            if func_data.layout().entry_bb().is_some() {
-                func_data.generate(asm);
-            }
-        }
+    fn generate<W: Write>(&self, asm: &mut W) -> io::Result<()> {
+        let mut program_builder = ProgramAsmBuilder::from(asm);
+        program_builder.build(self)
     }
 }
 
 impl GenerateAsm for FunctionData {
-    fn generate(&self, asm: &mut String) {
+    fn generate<W: Write>(&self, asm: &mut W) -> io::Result<()> {
         let name = self.name().strip_prefix(['%', '@']).unwrap();
 
-        writeln!(asm, "\t.globl {name}").unwrap();
-        writeln!(asm, "{name}:").unwrap();
+        writeln!(asm, "\t.globl {name}")?;
+        writeln!(asm, "{name}:")?;
 
         let mut frame_layout = FunctionAsmBuilder::from(self, asm);
-        frame_layout.build();
+        frame_layout.build()
     }
 }
 
-fn emit_mv(asm: &mut String, target: Reg, source: Reg) {
-    writeln!(asm, "\tmv {target}, {source}").unwrap();
+fn emit_mv(asm: &mut impl Write, target: Reg, source: Reg) -> io::Result<()> {
+    writeln!(asm, "\tmv {target}, {source}")
 }
 
-fn emit_li(asm: &mut String, target: Reg, im: i32) {
-    writeln!(asm, "\tli {target}, {im}").unwrap();
+fn emit_li(asm: &mut impl Write, target: Reg, im: i32) -> io::Result<()> {
+    writeln!(asm, "\tli {target}, {im}")
 }
 
-fn emit_xor(asm: &mut String, target: Reg, lhs: Reg, rhs: Reg) {
-    writeln!(asm, "\txor {target}, {lhs}, {rhs}").unwrap();
+fn emit_xor(asm: &mut impl Write, target: Reg, lhs: Reg, rhs: Reg) -> io::Result<()> {
+    writeln!(asm, "\txor {target}, {lhs}, {rhs}")
 }
 
-fn emit_seqz(asm: &mut String, target: Reg, source: Reg) {
-    writeln!(asm, "\tseqz {target}, {source}").unwrap();
+fn emit_seqz(asm: &mut impl Write, target: Reg, source: Reg) -> io::Result<()> {
+    writeln!(asm, "\tseqz {target}, {source}")
 }
 
-fn emit_snez(asm: &mut String, target: Reg, source: Reg) {
-    writeln!(asm, "\tsnez {target}, {source}").unwrap();
+fn emit_snez(asm: &mut impl Write, target: Reg, source: Reg) -> io::Result<()> {
+    writeln!(asm, "\tsnez {target}, {source}")
 }
 
-fn emit_ret(asm: &mut String) {
-    writeln!(asm, "\tret").unwrap();
+fn emit_ret(asm: &mut impl Write) -> io::Result<()> {
+    writeln!(asm, "\tret")
 }
 
-fn emit_sub(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tsub {target}, {r1}, {r2}").unwrap();
+fn emit_sub(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tsub {target}, {r1}, {r2}")
 }
 
-fn emit_add(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tadd {target}, {r1}, {r2}").unwrap();
+fn emit_add(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tadd {target}, {r1}, {r2}")
 }
 
-fn emit_mul(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tmul {target}, {r1}, {r2}").unwrap();
+fn emit_mul(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tmul {target}, {r1}, {r2}")
 }
 
-fn emit_div(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tdiv {target}, {r1}, {r2}").unwrap();
+fn emit_div(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tdiv {target}, {r1}, {r2}")
 }
 
-fn emit_rem(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\trem {target}, {r1}, {r2}").unwrap();
+fn emit_rem(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\trem {target}, {r1}, {r2}")
 }
 
-fn emit_sgt(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tsgt {target}, {r1}, {r2}").unwrap();
+fn emit_sgt(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tsgt {target}, {r1}, {r2}")
 }
 
-fn emit_slt(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tslt {target}, {r1}, {r2}").unwrap();
+fn emit_slt(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tslt {target}, {r1}, {r2}")
 }
 
-fn emit_and(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tand {target}, {r1}, {r2}").unwrap();
+fn emit_and(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tand {target}, {r1}, {r2}")
 }
 
-fn emit_or(asm: &mut String, target: Reg, r1: Reg, r2: Reg) {
-    writeln!(asm, "\tor {target}, {r1}, {r2}").unwrap();
+fn emit_or(asm: &mut impl Write, target: Reg, r1: Reg, r2: Reg) -> io::Result<()> {
+    writeln!(asm, "\tor {target}, {r1}, {r2}")
 }
 
-fn emit_addi(asm: &mut String, target: Reg, r1: Reg, im: i32) {
-    writeln!(asm, "\taddi {target}, {r1}, {im}").unwrap();
+fn emit_addi(asm: &mut impl Write, target: Reg, r1: Reg, im: i32) -> io::Result<()> {
+    writeln!(asm, "\taddi {target}, {r1}, {im}")
 }
 
-fn emit_lw(asm: &mut String, target: Reg, offset: i32, source: Reg) {
-    writeln!(asm, "\tlw {target}, {offset}({source})").unwrap();
+fn emit_lw(asm: &mut impl Write, target: Reg, offset: i32, source: Reg) -> io::Result<()> {
+    writeln!(asm, "\tlw {target}, {offset}({source})")
 }
 
-fn emit_sw(asm: &mut String, source: Reg, offset: i32, target: Reg) {
-    writeln!(asm, "\tsw {source}, {offset}({target})").unwrap();
+fn emit_sw(asm: &mut impl Write, source: Reg, offset: i32, target: Reg) -> io::Result<()> {
+    writeln!(asm, "\tsw {source}, {offset}({target})")
 }
 
-fn emit_bnez(asm: &mut String, source: Reg, branch: &str) {
-    writeln!(asm, "\tbnez {source}, {branch}").unwrap();
+fn emit_bnez(asm: &mut impl Write, source: Reg, branch: &str) -> io::Result<()> {
+    writeln!(asm, "\tbnez {source}, {branch}")
 }
 
-fn emit_j(asm: &mut String, branch: &str) {
-    writeln!(asm, "\tj {branch}").unwrap();
+fn emit_j(asm: &mut impl Write, branch: &str) -> io::Result<()> {
+    writeln!(asm, "\tj {branch}")
 }

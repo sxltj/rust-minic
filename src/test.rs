@@ -1,6 +1,6 @@
 use crate::sysy;
 use koopa::back::KoopaGenerator;
-use rust_minic::asm::generate_asm;
+use rust_minic::asm::generate_asm_string;
 
 #[test]
 fn parse_test() {
@@ -25,29 +25,16 @@ fn ir_gen_test() {
     let ast = sysy::CompUnitParser::new()
         .parse(
             r"
-        int main() {
-  while (1) {
-    int a = 1, b = 2;
-    {
-      if (a == 1) {
-        while (a < b) {
-          while (a < b || b - 1 == 0) {
-            a = a + 1;
-          }
-          b = 1;
-          a = a + 1;
-          if (3) continue;
+        int half(int x) {
+            return x / 2;
         }
-      } else if (b == 6) {
-        break;
-      }
-      int b = 6;
-      if (b == 6) return 8 * (10 || b);
-      else while (0);
-    }
-  }
-  return -1;
-}
+
+        void f() {}
+
+        int main() {
+            f();
+            return half(10);
+        }
     ",
         )
         .unwrap();
@@ -90,6 +77,5 @@ fn asm_gen_test() {
         .unwrap();
     let program = ast.dump().unwrap();
     println!("Programming");
-    println!("{}", generate_asm(&program));
+    println!("{}", generate_asm_string(&program));
 }
-

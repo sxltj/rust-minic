@@ -6,12 +6,6 @@ use super::*;
 use koopa::ir::{BasicBlock, FunctionData, Value};
 
 #[derive(Copy, Clone)]
-enum Symbol {
-    Const(i32),
-    Var(Value),
-}
-
-#[derive(Copy, Clone)]
 struct LoopTarget {
     loop_entry: BasicBlock,
     loop_end: BasicBlock,
@@ -19,6 +13,7 @@ struct LoopTarget {
 
 pub struct FunctionIRBuilder<'a> {
     func: &'a mut FunctionData,
+    globals: &'a HashMap<String, Symbol>,
     // curr_bb: Some(_) if the next instruction can be inserted, None if the current block terminated.
     curr_bb: Option<BasicBlock>,
     sym_tables: Vec<HashMap<String, Symbol>>,
@@ -28,12 +23,11 @@ pub struct FunctionIRBuilder<'a> {
 }
 
 impl<'a> FunctionIRBuilder<'a> {
-    pub fn from(func: &mut FunctionData) -> FunctionIRBuilder<'_> {
-        let entry = new_bb!(func).basic_block(Some(temp_identifier("entry")));
-        push_bb!(func, entry);
+    pub fn from(func: &'a mut FunctionData, globals: &'a HashMap<String, Symbol>) -> Self {
         FunctionIRBuilder {
             func,
-            curr_bb: Some(entry),
+            globals,
+            curr_bb: None,
             sym_tables: vec![HashMap::new()],
             scope_id: 1,
             block_id: 1,
@@ -41,15 +35,41 @@ impl<'a> FunctionIRBuilder<'a> {
         }
     }
 
-    pub fn build_block(&mut self, block: &Block) -> Result<(), CompileError> {
+    pub fn build(&mut self, func_def: &FuncDef) -> Result<(), CompileError> {
+        let entry = new_bb!(self.func).basic_block(Some(temp_identifier("entry")));
+        push_bb!(self.func, entry);
+        self.curr_bb = Some(entry);
+
+        self.load_func_args(&func_def.func_params)?;
+        self.build_block(&func_def.block)?;
+
+        // If the last statement in func_def.block is not return, then self.curr_bb is not None
+        if !self.curr_bb.is_none() {
+            self.build_stmt_return(&None)?;
+        }
+
+        Ok(())
+    }
+
+    fn load_func_args(&mut self, func_params: &[FuncParam]) -> Result<(), CompileError> {
+        for (i, func_param) in func_params.iter().enumerate() {
+            let alloc = new_value!(self.func).alloc(func_param.param_type.to_koopa_ir_type());
+            self.define_symbol(func_param.param_name.to_string(), Symbol::Var(alloc))?;
+            let mangled_id = self.mangle_tmp_identifier(&func_param.param_name);
+            self.func.dfg_mut().set_value_name(alloc, Some(mangled_id));
+            let param_value = self.func.params()[i];
+            let store = new_value!(self.func).store(param_value, alloc);
+            push_insts!(self.func, self.curr_bb.unwrap(), alloc, store);
+        }
+        Ok(())
+    }
+
+    fn build_block(&mut self, block: &Block) -> Result<(), CompileError> {
         for item in &block.items {
             // We leave these dead blocks intact for now
             // Further CFG analysis can be done
             if self.curr_bb.is_none() {
-                let dead_block = new_bb!(self.func)
-                    .basic_block(Some(format!("%dead_block_entry_{}", self.block_id)));
-                self.block_id += 1;
-                push_bb!(self.func, dead_block);
+                let dead_block = self.push_basic_block("dead_block_entry");
                 self.curr_bb = Some(dead_block);
             }
 
@@ -62,13 +82,16 @@ impl<'a> FunctionIRBuilder<'a> {
         Ok(())
     }
 
+    fn build_stmt_return(&mut self, exp: &Option<Exp>) -> Result<(), CompileError> {
+        let value = exp.as_ref().map(|exp| self.build_exp(exp)).transpose()?;
+        let ret = new_value!(self.func).ret(value);
+        push_inst!(self.func, self.curr_bb.take().unwrap(), ret);
+        Ok(())
+    }
+
     fn build_stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
         match stmt {
-            Stmt::Return(exp) => {
-                let value = self.build_exp(exp)?;
-                let ret = new_value!(self.func).ret(Some(value));
-                push_inst!(self.func, self.curr_bb.take().unwrap(), ret);
-            }
+            Stmt::Return(exp) => self.build_stmt_return(exp)?,
             Stmt::Assign(lval, exp) => self.build_assign_stmt(lval, exp, stmt)?,
             Stmt::Block(block) => {
                 self.push_scope();
@@ -114,7 +137,6 @@ impl<'a> FunctionIRBuilder<'a> {
         let loop_end = self.push_basic_block("loop_end");
         let jump_to_end = new_value!(self.func).jump(loop_entry);
         push_inst!(self.func, self.curr_bb.unwrap(), jump_to_end);
-        self.block_id += 1;
 
         self.curr_bb = Some(loop_entry);
         let loop_cond = self.build_exp(pred)?;
@@ -143,7 +165,9 @@ impl<'a> FunctionIRBuilder<'a> {
     ) -> Result<(), CompileError> {
         if let Exp::Identifier(id) = lval {
             let var = self.get_symbol(id).and_then(|sym| match sym {
-                Symbol::Const(_) => Err(CompileError::AssigningToNonLVal(id.to_string())),
+                Symbol::Const(_) | Symbol::Func(_) => {
+                    Err(CompileError::AssigningToNonLVal(id.to_string()))
+                }
                 Symbol::Var(value) => Ok(*value),
             })?;
             let val = self.build_exp(exp)?;
@@ -168,8 +192,6 @@ impl<'a> FunctionIRBuilder<'a> {
         let branch =
             new_value!(self.func).branch(pred_value, then_block, else_block.unwrap_or(end_block));
         push_inst!(self.func, self.curr_bb.unwrap(), branch);
-
-        self.block_id += 1;
 
         self.curr_bb = Some(then_block);
         self.build_stmt(conseq)?;
@@ -196,6 +218,7 @@ impl<'a> FunctionIRBuilder<'a> {
         let block_name = self.mangle_block(name);
         let block = new_bb!(self.func).basic_block(Some(block_name));
         push_bb!(self.func, block);
+        self.block_id += 1;
         block
     }
 
@@ -218,7 +241,7 @@ impl<'a> FunctionIRBuilder<'a> {
                         .last_mut()
                         .unwrap()
                         .insert(var_def.ident.clone(), Symbol::Var(alloc));
-                    let mangled_id = self.mangle_identifier(&var_def.ident);
+                    let mangled_id = self.mangle_user_identifier(&var_def.ident);
                     self.func.dfg_mut().set_value_name(alloc, Some(mangled_id));
                     push_inst!(self.func, self.curr_bb.unwrap(), alloc);
                     if let Some(init_val_exp) = &var_def.init_val {
@@ -238,6 +261,9 @@ impl<'a> FunctionIRBuilder<'a> {
             Exp::Identifier(id) => self.get_symbol(id).and_then(|sym| match sym {
                 Symbol::Const(n) => Ok(*n),
                 Symbol::Var(_) => Err(CompileError::AssigningNonConstantToConstant(id.to_string())),
+                Symbol::Func(_) => {
+                    Err(CompileError::AssigningNonConstantToConstant(id.to_string()))
+                }
             }),
             Exp::Unary { operator, operand } => match operator {
                 UnaryOp::Plus => self.eval_const_exp(operand),
@@ -265,6 +291,9 @@ impl<'a> FunctionIRBuilder<'a> {
                     BinOp::Or => Ok(i32::from(lhs_val != 0 || rhs_val != 0)),
                 }
             }
+            func_call @ Exp::FunctionCall { .. } => Err(
+                CompileError::AssigningNonConstantToConstant(format!("{:?}", func_call)),
+            ),
         }
     }
 
@@ -273,6 +302,7 @@ impl<'a> FunctionIRBuilder<'a> {
             .iter()
             .rev()
             .find_map(|table| table.get(symbol))
+            .or_else(|| self.globals.get(symbol))
             .ok_or_else(|| CompileError::UndefinedSymbol(symbol.to_string()))
     }
 
@@ -289,8 +319,12 @@ impl<'a> FunctionIRBuilder<'a> {
         self.sym_tables.pop();
     }
 
-    fn mangle_identifier(&self, id: &str) -> String {
+    fn mangle_user_identifier(&self, id: &str) -> String {
         format!("@{}_{}", id, self.scope_id)
+    }
+
+    fn mangle_tmp_identifier(&self, id: &str) -> String {
+        format!("%{}_{}", id, self.scope_id)
     }
 
     fn mangle_block(&self, id: &str) -> String {
@@ -319,19 +353,14 @@ impl<'a> FunctionIRBuilder<'a> {
         push_insts!(self.func, self.curr_bb.unwrap(), result, store);
         let lhs_val = self.build_exp(lhs)?;
 
-        let then_block_name = self.mangle_block("sc_then");
-        let then_block = new_bb!(self.func).basic_block(Some(then_block_name));
-        let end_block_name = self.mangle_block("sc_end");
-        let end_block = new_bb!(self.func).basic_block(Some(end_block_name));
+        let then_block = self.push_basic_block("sc_then");
+        let end_block = self.push_basic_block("sc_end");
         let branch = if matches!(operator, BinOp::Or) {
             new_value!(self.func).branch(lhs_val, end_block, then_block)
         } else {
             new_value!(self.func).branch(lhs_val, then_block, end_block)
         };
         push_inst!(self.func, self.curr_bb.unwrap(), branch);
-        push_bb!(self.func, then_block);
-        push_bb!(self.func, end_block);
-        self.block_id += 1;
 
         self.curr_bb = Some(then_block);
         let rhs_val = self.build_exp(rhs)?;
@@ -358,6 +387,7 @@ impl<'a> FunctionIRBuilder<'a> {
                     push_inst!(self.func, self.curr_bb.unwrap(), load);
                     Ok(load)
                 }
+                Symbol::Func(_) => Err(CompileError::FunctionUsedAsValue(id.to_string())),
             },
             Exp::Unary { operator, operand } => {
                 let operand_val = self.build_exp(operand)?;
@@ -399,6 +429,20 @@ impl<'a> FunctionIRBuilder<'a> {
                 let binary = new_value!(self.func).binary(binary_op, lhs, rhs);
                 push_inst!(self.func, self.curr_bb.unwrap(), binary);
                 Ok(binary)
+            }
+            Exp::FunctionCall { ident, func_args } => {
+                let symbol = *self.get_symbol(ident)?;
+                if let Symbol::Func(callee) = symbol {
+                    let args: Vec<Value> = func_args
+                        .iter()
+                        .map(|arg| self.build_exp(arg))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let call = new_value!(self.func).call(callee, args);
+                    push_inst!(self.func, self.curr_bb.unwrap(), call);
+                    Ok(call)
+                } else {
+                    Err(CompileError::CallingANonFunction(ident.to_string()))
+                }
             }
         }
     }
