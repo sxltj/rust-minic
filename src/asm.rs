@@ -13,6 +13,16 @@ mod program_asm_builder;
 struct Reg(&'static str);
 
 impl Reg {
+    const ARG_REGS: [Reg; 8] = [
+        Reg::A0,
+        Reg::A1,
+        Reg::A2,
+        Reg::A3,
+        Reg::A4,
+        Reg::A5,
+        Reg::A6,
+        Reg::A7,
+    ];
     const A0: Reg = Reg("a0");
     const A1: Reg = Reg("a1");
     const A2: Reg = Reg("a2");
@@ -25,6 +35,7 @@ impl Reg {
     const SP: Reg = Reg("sp");
     const T0: Reg = Reg("t0");
     const T1: Reg = Reg("t1");
+    const RA: Reg = Reg("ra");
 }
 
 impl Display for Reg {
@@ -47,18 +58,6 @@ impl GenerateAsm for Program {
     fn generate<W: Write>(&self, asm: &mut W) -> io::Result<()> {
         let mut program_builder = ProgramAsmBuilder::from(asm);
         program_builder.build(self)
-    }
-}
-
-impl GenerateAsm for FunctionData {
-    fn generate<W: Write>(&self, asm: &mut W) -> io::Result<()> {
-        let name = self.name().strip_prefix(['%', '@']).unwrap();
-
-        writeln!(asm, "\t.globl {name}")?;
-        writeln!(asm, "{name}:")?;
-
-        let mut frame_layout = FunctionAsmBuilder::from(self, asm);
-        frame_layout.build()
     }
 }
 
@@ -140,4 +139,8 @@ fn emit_bnez(asm: &mut impl Write, source: Reg, branch: &str) -> io::Result<()> 
 
 fn emit_j(asm: &mut impl Write, branch: &str) -> io::Result<()> {
     writeln!(asm, "\tj {branch}")
+}
+
+fn emit_call(asm: &mut impl Write, func: &str) -> io::Result<()> {
+    writeln!(asm, "\tcall {func}")
 }

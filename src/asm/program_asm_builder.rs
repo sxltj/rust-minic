@@ -14,7 +14,14 @@ impl<'a, W: Write> ProgramAsmBuilder<'a, W> {
         for &func in program.func_layout() {
             let func_data = program.func(func);
             if func_data.layout().entry_bb().is_some() {
-                func_data.generate(self.asm)?;
+                let name = func_data.name().strip_prefix(['%', '@']).unwrap();
+
+                writeln!(self.asm, "\t.globl {name}")?;
+                writeln!(self.asm, "{name}:")?;
+
+                let mut frame_layout = FunctionAsmBuilder::from(func_data, program, self.asm);
+                frame_layout.build()?;
+                writeln!(self.asm)?;
             }
         }
         Ok(())

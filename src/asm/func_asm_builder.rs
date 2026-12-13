@@ -1,46 +1,80 @@
-use std::collections::HashMap;
+use std::{cmp::max, collections::HashMap};
 
 use super::*;
 use koopa::ir::{
-    BasicBlock, FunctionData, Value, ValueKind,
-    values::{Branch, Jump},
+    BasicBlock, Function, FunctionData, Value,
+    ValueKind::{self},
+    values::{Branch, Call, Jump},
 };
+
+const INT_SIZE: i32 = 4;
+const SP_ALIGN_SIZE: i32 = 16;
+const MAX_ARG_REG_COUNT: i32 = 8;
+const MAX_ARG_REG_COUNT_USIZE: usize = MAX_ARG_REG_COUNT as usize;
 
 pub struct FunctionAsmBuilder<'a, W: Write> {
     offset_table: HashMap<Value, i32>,
     frame_size: i32,
+    has_func_call: bool,
+    spilled_arg_count: i32,
     asm: &'a mut W,
     func: &'a FunctionData,
+    program: &'a Program,
 }
 
 impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
-    pub fn from(func: &'a FunctionData, asm: &'a mut W) -> Self {
+    pub fn from(func: &'a FunctionData, program: &'a Program, asm: &'a mut W) -> Self {
         let mut offset_table = HashMap::<Value, i32>::new();
         let mut offset = 0;
+        let mut has_func_call = false;
+        let mut spilled_arg_count = 0;
 
         for (_, bb) in func.layout().bbs() {
             for &value in bb.insts().keys() {
-                if !func.dfg().value(value).ty().is_unit() {
-                    offset_table.insert(value, offset);
-                    offset += 4;
+                let value_data = func.dfg().value(value);
+                if let ValueKind::Call(func) = value_data.kind() {
+                    has_func_call = true;
+                    spilled_arg_count = max(
+                        spilled_arg_count,
+                        func.args().len() as i32 - MAX_ARG_REG_COUNT,
+                    );
                 }
             }
         }
 
+        offset += spilled_arg_count * INT_SIZE;
+
+        for (_, bb) in func.layout().bbs() {
+            for &value in bb.insts().keys() {
+                let value_data = func.dfg().value(value);
+                if !value_data.ty().is_unit() {
+                    offset_table.insert(value, offset);
+                    offset += INT_SIZE;
+                }
+            }
+        }
+
+        if has_func_call {
+            offset += INT_SIZE;
+        }
+
         // Align to 16 bytes
-        offset = (offset + 15) / 16 * 16;
+        offset = (offset + SP_ALIGN_SIZE - 1) / SP_ALIGN_SIZE * SP_ALIGN_SIZE;
 
         FunctionAsmBuilder {
             offset_table,
             frame_size: offset,
+            has_func_call,
+            spilled_arg_count,
             asm,
             func,
+            program,
         }
     }
 
     pub fn build(&mut self) -> io::Result<()> {
-        // Emit prologue
-        emit_addi(self.asm, Reg::SP, Reg::SP, -self.frame_size)?;
+        self.build_prologue()?;
+
         // Emit instructions
         for (bb, node) in self.func.layout().bbs() {
             if self.func.layout().entry_bb().unwrap() != *bb {
@@ -60,9 +94,49 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
                     ValueKind::Alloc(_) => (),
                     ValueKind::Branch(branch) => self.build_branch(branch)?,
                     ValueKind::Jump(jump) => self.build_jump(jump)?,
+                    ValueKind::Call(call) => self.build_call(call, value)?,
                     _ => todo!(),
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn build_call(&mut self, call: &Call, this: Value) -> io::Result<()> {
+        for (i, &arg) in call.args().iter().enumerate() {
+            if i < MAX_ARG_REG_COUNT_USIZE {
+                self.load_to_reg_force(arg, Reg::ARG_REGS[i])?;
+            } else {
+                let offset = (i - MAX_ARG_REG_COUNT_USIZE) * 4;
+                let source = self.load_operand(arg, Reg::T0)?;
+                emit_sw(self.asm, source, offset as i32, Reg::SP)?;
+            }
+        }
+        emit_call(self.asm, &self.gen_func_name(call.callee()))?;
+        if !self.func.dfg().value(this).ty().is_unit() {
+            emit_sw(
+                self.asm,
+                Reg::A0,
+                *self.offset_table.get(&this).unwrap(),
+                Reg::SP,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn gen_func_name(&self, func: Function) -> String {
+        self.program
+            .func(func)
+            .name()
+            .strip_prefix(['%', '@'])
+            .unwrap()
+            .to_string()
+    }
+
+    fn build_prologue(&mut self) -> io::Result<()> {
+        emit_addi(self.asm, Reg::SP, Reg::SP, -self.frame_size)?;
+        if self.has_func_call {
+            emit_sw(self.asm, Reg::RA, self.frame_size - INT_SIZE, Reg::SP)?;
         }
         Ok(())
     }
@@ -72,7 +146,7 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
     }
 
     fn build_branch(&mut self, branch: &Branch) -> io::Result<()> {
-        self.load_to_reg_no_x0(branch.cond(), Reg::T0)?;
+        self.load_to_reg_force(branch.cond(), Reg::T0)?;
         emit_bnez(self.asm, Reg::T0, &self.gen_block_name(branch.true_bb()))?;
         emit_j(self.asm, &self.gen_block_name(branch.false_bb()))
     }
@@ -89,24 +163,39 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
             .to_string()
     }
 
-    /// Load `value` to `target` register with the exception of `value` being the integer 0.
+    /// Load `value` to `target` register with the exception of `value` being the integer 0 or an
+    /// function argument.
     /// Return the register where `value` is loaded to.
-    fn load_to_reg_or_x0(&mut self, value: Value, target: Reg) -> io::Result<Reg> {
-        self.load_to_reg(value, target, true)
+    fn load_operand(&mut self, value: Value, target: Reg) -> io::Result<Reg> {
+        self.load_to_reg(value, target, false)
     }
 
-    fn load_to_reg_no_x0(&mut self, value: Value, target: Reg) -> io::Result<()> {
-        self.load_to_reg(value, target, false)?;
+    fn load_to_reg_force(&mut self, value: Value, target: Reg) -> io::Result<()> {
+        self.load_to_reg(value, target, true)?;
         Ok(())
     }
 
-    fn load_to_reg(&mut self, value: Value, target: Reg, permits_x0: bool) -> io::Result<Reg> {
+    fn load_to_reg(&mut self, value: Value, target: Reg, force: bool) -> io::Result<Reg> {
         match self.func.dfg().value(value).kind() {
-            ValueKind::Integer(i) if i.value() == 0 && permits_x0 => Ok(Reg::X0),
+            ValueKind::Integer(i) if i.value() == 0 && !force => Ok(Reg::X0),
             ValueKind::Integer(i) => {
                 emit_li(self.asm, target, i.value())?;
                 Ok(target)
             }
+            ValueKind::FuncArgRef(arg) => match arg.index() {
+                i @ 0..MAX_ARG_REG_COUNT_USIZE if force => {
+                    // We move to the designated register if force is true.
+                    // Although currently this branch is unreachable.
+                    emit_mv(self.asm, target, Reg::ARG_REGS[i])?;
+                    Ok(target)
+                }
+                i @ 0..MAX_ARG_REG_COUNT_USIZE => Ok(Reg::ARG_REGS[i]),
+                i => {
+                    let offset = self.frame_size + (i as i32 - MAX_ARG_REG_COUNT) * INT_SIZE;
+                    emit_lw(self.asm, target, offset, Reg::SP)?;
+                    Ok(target)
+                }
+            },
             _ => {
                 let offset = *self.offset_table.get(&value).unwrap();
                 emit_lw(self.asm, target, offset, Reg::SP)?;
@@ -116,8 +205,8 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
     }
 
     fn build_binary(&mut self, bin: &Binary, this: Value) -> io::Result<()> {
-        let lhs_reg = self.load_to_reg_or_x0(bin.lhs(), Reg::T0)?;
-        let rhs_reg = self.load_to_reg_or_x0(bin.rhs(), Reg::T1)?;
+        let lhs_reg = self.load_operand(bin.lhs(), Reg::T0)?;
+        let rhs_reg = self.load_operand(bin.rhs(), Reg::T1)?;
         let offset = *self.offset_table.get(&this).unwrap();
 
         match bin.op() {
@@ -177,20 +266,28 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
 
     fn build_return(&mut self, ret: &Return) -> io::Result<()> {
         if let Some(operand) = ret.value() {
-            self.load_to_reg_no_x0(operand, Reg::A0)?;
+            self.load_to_reg_force(operand, Reg::A0)?;
         }
-        emit_addi(self.asm, Reg::SP, Reg::SP, self.frame_size)?;
+        self.build_epilogue()?;
         emit_ret(self.asm)
     }
 
+    fn build_epilogue(&mut self) -> io::Result<()> {
+        if self.has_func_call {
+            emit_lw(self.asm, Reg::RA, self.frame_size - INT_SIZE, Reg::SP)?;
+        }
+        emit_addi(self.asm, Reg::SP, Reg::SP, self.frame_size)?;
+        Ok(())
+    }
+
     fn build_store(&mut self, store: &Store) -> io::Result<()> {
-        let value_reg = self.load_to_reg_or_x0(store.value(), Reg::T0)?;
+        let value_reg = self.load_operand(store.value(), Reg::T0)?;
         let offset = *self.offset_table.get(&store.dest()).unwrap();
         emit_sw(self.asm, value_reg, offset, Reg::SP)
     }
 
     fn build_load(&mut self, load: &Load, this: Value) -> io::Result<()> {
-        self.load_to_reg_no_x0(load.src(), Reg::T0)?;
+        self.load_to_reg_force(load.src(), Reg::T0)?;
         let offset = *self.offset_table.get(&this).unwrap();
         emit_sw(self.asm, Reg::T0, offset, Reg::SP)
     }
