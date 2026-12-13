@@ -3,11 +3,11 @@ mod test;
 
 use koopa::back::KoopaGenerator;
 use lalrpop_util::lalrpop_mod;
-use rust_minic::asm::{GenerateAsm, generate_asm_string};
+use rust_minic::asm::GenerateAsm;
 use rust_minic::ast;
 use std::env::args;
+use std::fs::File;
 use std::fs::read_to_string;
-use std::fs::{self, File};
 use std::io::{BufWriter, Error, ErrorKind, Result, Write};
 
 // #[allow(clippy::ptr_arg)]

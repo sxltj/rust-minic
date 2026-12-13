@@ -187,6 +187,7 @@ impl FuncParamType {
 
 impl CompUnit {
     pub fn dump(&self) -> Result<Program, CompileError> {
+        Type::set_ptr_size(4);
         let mut program = Program::new();
         let mut program_builder = ProgramIRBuilder::from(&mut program);
         program_builder.build(self)?;
