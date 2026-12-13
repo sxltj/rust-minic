@@ -43,7 +43,13 @@ macro_rules! new_value {
 
 #[derive(Debug)]
 pub struct CompUnit {
-    pub func_defs: Vec<FuncDef>,
+    pub comp_unit_items: Vec<CompUnitItem>,
+}
+
+#[derive(Debug)]
+pub enum CompUnitItem {
+    FuncDef(FuncDef),
+    Decl(Decl),
 }
 
 #[derive(Debug)]

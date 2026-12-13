@@ -25,16 +25,31 @@ fn ir_gen_test() {
     let ast = sysy::CompUnitParser::new()
         .parse(
             r"
-        int half(int x) {
-            return x / 2;
-        }
+int a = 10;
 
-        void f() {}
+int inc() {
+  a = a + 1;
+  return a;
+}
 
-        int main() {
-            f();
-            return half(10);
-        }
+void print_a() {
+  putint(a);
+  putch(10);
+}
+
+int main() {
+  int i = 0;
+  while (i < 10) {
+    inc();
+    int a = 1;
+    a = a + 2;
+    putint(a);
+    putch(10);
+    print_a();
+    i = i + 1;
+  }
+  return 0;
+}
     ",
         )
         .unwrap();
@@ -49,20 +64,12 @@ fn asm_gen_test() {
     let ast = sysy::CompUnitParser::new()
         .parse(
             r"
-int sum(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7) {
-  return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
-}
+int var;
 
-int sum2(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8,
-         int a9, int a10, int a11, int a12, int a13, int a14, int a15) {
-  return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 +
-         a13 + a14 + a15;
-}
+const int one = 1;
 
 int main() {
-  int x = sum(1, 2, 3, 4, 5, 6, 7, 8);
-  int y = sum2(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
-  return x + y;
+  return var + one;
 }
     ",
         )

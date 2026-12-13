@@ -2,21 +2,15 @@ use std::{cmp::max, collections::HashMap};
 
 use super::*;
 use koopa::ir::{
-    BasicBlock, Function, FunctionData, Value,
+    BasicBlock, FunctionData, Value,
     ValueKind::{self},
     values::{Branch, Call, Jump},
 };
-
-const INT_SIZE: i32 = 4;
-const SP_ALIGN_SIZE: i32 = 16;
-const MAX_ARG_REG_COUNT: i32 = 8;
-const MAX_ARG_REG_COUNT_USIZE: usize = MAX_ARG_REG_COUNT as usize;
 
 pub struct FunctionAsmBuilder<'a, W: Write> {
     offset_table: HashMap<Value, i32>,
     frame_size: i32,
     has_func_call: bool,
-    spilled_arg_count: i32,
     asm: &'a mut W,
     func: &'a FunctionData,
     program: &'a Program,
@@ -65,7 +59,6 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
             offset_table,
             frame_size: offset,
             has_func_call,
-            spilled_arg_count,
             asm,
             func,
             program,
@@ -112,7 +105,10 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
                 emit_sw(self.asm, source, offset as i32, Reg::SP)?;
             }
         }
-        emit_call(self.asm, &self.gen_func_name(call.callee()))?;
+        emit_call(
+            self.asm,
+            get_asm_name_from_func_data(self.program.func(call.callee())),
+        )?;
         if !self.func.dfg().value(this).ty().is_unit() {
             emit_sw(
                 self.asm,
@@ -122,15 +118,6 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
             )?;
         }
         Ok(())
-    }
-
-    fn gen_func_name(&self, func: Function) -> String {
-        self.program
-            .func(func)
-            .name()
-            .strip_prefix(['%', '@'])
-            .unwrap()
-            .to_string()
     }
 
     fn build_prologue(&mut self) -> io::Result<()> {
@@ -176,30 +163,47 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
     }
 
     fn load_to_reg(&mut self, value: Value, target: Reg, force: bool) -> io::Result<Reg> {
-        match self.func.dfg().value(value).kind() {
-            ValueKind::Integer(i) if i.value() == 0 && !force => Ok(Reg::X0),
-            ValueKind::Integer(i) => {
-                emit_li(self.asm, target, i.value())?;
-                Ok(target)
-            }
-            ValueKind::FuncArgRef(arg) => match arg.index() {
-                i @ 0..MAX_ARG_REG_COUNT_USIZE if force => {
-                    // We move to the designated register if force is true.
-                    // Although currently this branch is unreachable.
-                    emit_mv(self.asm, target, Reg::ARG_REGS[i])?;
+        if value.is_global() {
+            emit_la(
+                self.asm,
+                target,
+                self.program
+                    .borrow_value(value)
+                    .name()
+                    .as_ref()
+                    .unwrap()
+                    .strip_prefix(['%', '@'])
+                    .unwrap(),
+            )?;
+            emit_lw(self.asm, target, 0, target)?;
+            Ok(target)
+        } else {
+            match self.func.dfg().value(value).kind() {
+                ValueKind::Integer(i) if i.value() == 0 && !force => Ok(Reg::X0),
+                ValueKind::Integer(i) => {
+                    emit_li(self.asm, target, i.value())?;
                     Ok(target)
                 }
-                i @ 0..MAX_ARG_REG_COUNT_USIZE => Ok(Reg::ARG_REGS[i]),
-                i => {
-                    let offset = self.frame_size + (i as i32 - MAX_ARG_REG_COUNT) * INT_SIZE;
+                ValueKind::FuncArgRef(arg) => match arg.index() {
+                    i @ 0..MAX_ARG_REG_COUNT_USIZE if force => {
+                        // We move to the designated register if force is true.
+                        // Although currently this branch is unreachable.
+                        emit_mv(self.asm, target, Reg::ARG_REGS[i])?;
+                        Ok(target)
+                    }
+                    i @ 0..MAX_ARG_REG_COUNT_USIZE => Ok(Reg::ARG_REGS[i]),
+                    i => {
+                        let offset = self.frame_size + (i as i32 - MAX_ARG_REG_COUNT) * INT_SIZE;
+                        emit_lw(self.asm, target, offset, Reg::SP)?;
+                        Ok(target)
+                    }
+                },
+                _ => {
+                    println!("hello there");
+                    let offset = *self.offset_table.get(&value).unwrap();
                     emit_lw(self.asm, target, offset, Reg::SP)?;
                     Ok(target)
                 }
-            },
-            _ => {
-                let offset = *self.offset_table.get(&value).unwrap();
-                emit_lw(self.asm, target, offset, Reg::SP)?;
-                Ok(target)
             }
         }
     }
@@ -282,8 +286,18 @@ impl<'a, W: Write> FunctionAsmBuilder<'a, W> {
 
     fn build_store(&mut self, store: &Store) -> io::Result<()> {
         let value_reg = self.load_operand(store.value(), Reg::T0)?;
-        let offset = *self.offset_table.get(&store.dest()).unwrap();
-        emit_sw(self.asm, value_reg, offset, Reg::SP)
+        let dest = store.dest();
+        if dest.is_global() {
+            let value_data = self.program.borrow_value(dest);
+            let name = get_asm_name_from_value_data(&value_data);
+            // Store temporary global variable to T2
+            emit_la(self.asm, Reg::T1, name)?;
+            emit_sw(self.asm, value_reg, 0, Reg::T1)?;
+        } else {
+            let offset = *self.offset_table.get(&dest).unwrap();
+            emit_sw(self.asm, value_reg, offset, Reg::SP)?;
+        }
+        Ok(())
     }
 
     fn build_load(&mut self, load: &Load, this: Value) -> io::Result<()> {

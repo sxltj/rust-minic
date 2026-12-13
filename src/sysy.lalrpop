@@ -15,7 +15,12 @@ match {
 
 // 定义 CompUnit, 其返回值类型为 String
 // parser 在解析完成后的行为是返回 FuncDef 的值
-pub CompUnit: CompUnit = <func_defs: FuncDef*> => CompUnit { <> };
+pub CompUnit: CompUnit = <comp_unit_items: CompUnitItem+> => CompUnit { <> };
+
+CompUnitItem: CompUnitItem = {
+    <Decl> => CompUnitItem::Decl(<>),
+    <FuncDef> => CompUnitItem::FuncDef(<>)
+}
 
 // 同上, 不解释
 FuncDef: FuncDef = {
@@ -28,6 +33,7 @@ FuncParam: FuncParam = {
     "int" <ident: Ident> => FuncParam { param_type: FuncParamType::Int, param_name: ident }, 
 }
 
+#[inline]
 FuncType: FuncType = {
     "int" => FuncType::Int,
     "void" => FuncType::Void

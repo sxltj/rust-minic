@@ -1,3 +1,4 @@
+use koopa::ir::entities::ValueData;
 use koopa::ir::values::{Binary, Load, Return, Store};
 use koopa::ir::{BinaryOp, FunctionData, Program};
 use std::fmt::{Display, Formatter};
@@ -5,6 +6,11 @@ use std::io::{self, Write};
 
 use crate::asm::func_asm_builder::FunctionAsmBuilder;
 use crate::asm::program_asm_builder::ProgramAsmBuilder;
+
+const INT_SIZE: i32 = 4;
+const SP_ALIGN_SIZE: i32 = 16;
+const MAX_ARG_REG_COUNT: i32 = 8;
+const MAX_ARG_REG_COUNT_USIZE: usize = MAX_ARG_REG_COUNT as usize;
 
 mod func_asm_builder;
 mod program_asm_builder;
@@ -35,6 +41,7 @@ impl Reg {
     const SP: Reg = Reg("sp");
     const T0: Reg = Reg("t0");
     const T1: Reg = Reg("t1");
+    const T2: Reg = Reg("t2");
     const RA: Reg = Reg("ra");
 }
 
@@ -59,6 +66,19 @@ impl GenerateAsm for Program {
         let mut program_builder = ProgramAsmBuilder::from(asm);
         program_builder.build(self)
     }
+}
+
+fn get_asm_name_from_value_data(value_data: &ValueData) -> &str {
+    value_data
+        .name()
+        .as_ref()
+        .unwrap()
+        .strip_prefix(['%', '@'])
+        .unwrap()
+}
+
+fn get_asm_name_from_func_data(func_data: &FunctionData) -> &str {
+    func_data.name().strip_prefix(['%', '@']).unwrap()
 }
 
 fn emit_mv(asm: &mut impl Write, target: Reg, source: Reg) -> io::Result<()> {
@@ -143,4 +163,8 @@ fn emit_j(asm: &mut impl Write, branch: &str) -> io::Result<()> {
 
 fn emit_call(asm: &mut impl Write, func: &str) -> io::Result<()> {
     writeln!(asm, "\tcall {func}")
+}
+
+fn emit_la(asm: &mut impl Write, target: Reg, addr: &str) -> io::Result<()> {
+    writeln!(asm, "\tla {target}, {addr}")
 }

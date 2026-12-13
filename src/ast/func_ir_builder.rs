@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::err::CompileError::DuplicateDefinition;
+use crate::{ast::program_ir_builder::eval_const_exp, err::CompileError::DuplicateDefinition};
 
 use super::*;
 use koopa::ir::{BasicBlock, FunctionData, Value};
@@ -168,7 +168,7 @@ impl<'a> FunctionIRBuilder<'a> {
                 Symbol::Const(_) | Symbol::Func(_) => {
                     Err(CompileError::AssigningToNonLVal(id.to_string()))
                 }
-                Symbol::Var(value) => Ok(*value),
+                Symbol::Var(value) => Ok(value),
             })?;
             let val = self.build_exp(exp)?;
             let store = new_value!(self.func).store(val, var);
@@ -226,7 +226,7 @@ impl<'a> FunctionIRBuilder<'a> {
         match decl {
             Decl::ConstDecl(const_defs) => {
                 for const_def in const_defs {
-                    let value = self.eval_const_exp(&const_def.init_val)?;
+                    let value = eval_const_exp(&const_def.init_val, &|id| self.get_symbol(id))?;
                     self.define_symbol(const_def.ident.clone(), Symbol::Const(value))?;
                 }
             }
@@ -255,54 +255,12 @@ impl<'a> FunctionIRBuilder<'a> {
         Ok(())
     }
 
-    fn eval_const_exp(&self, exp: &Exp) -> Result<i32, CompileError> {
-        match exp {
-            Exp::Number(n) => Ok(*n),
-            Exp::Identifier(id) => self.get_symbol(id).and_then(|sym| match sym {
-                Symbol::Const(n) => Ok(*n),
-                Symbol::Var(_) => Err(CompileError::AssigningNonConstantToConstant(id.to_string())),
-                Symbol::Func(_) => {
-                    Err(CompileError::AssigningNonConstantToConstant(id.to_string()))
-                }
-            }),
-            Exp::Unary { operator, operand } => match operator {
-                UnaryOp::Plus => self.eval_const_exp(operand),
-                UnaryOp::Minus => self.eval_const_exp(operand).map(|result| -result),
-                UnaryOp::Not => self
-                    .eval_const_exp(operand)
-                    .map(|result| i32::from(result == 0)),
-            },
-            Exp::Binary { operator, lhs, rhs } => {
-                let lhs_val = self.eval_const_exp(lhs)?;
-                let rhs_val = self.eval_const_exp(rhs)?;
-                match operator {
-                    BinOp::Plus => Ok(lhs_val + rhs_val),
-                    BinOp::Minus => Ok(lhs_val - rhs_val),
-                    BinOp::Mul => Ok(lhs_val * rhs_val),
-                    BinOp::Div => Ok(lhs_val / rhs_val),
-                    BinOp::Mod => Ok(lhs_val % rhs_val),
-                    BinOp::Le => Ok(i32::from(lhs_val <= rhs_val)),
-                    BinOp::Lt => Ok(i32::from(lhs_val < rhs_val)),
-                    BinOp::Gt => Ok(i32::from(lhs_val > rhs_val)),
-                    BinOp::Ge => Ok(i32::from(lhs_val >= rhs_val)),
-                    BinOp::Eq => Ok(i32::from(lhs_val == rhs_val)),
-                    BinOp::Ne => Ok(i32::from(lhs_val != rhs_val)),
-                    BinOp::And => Ok(i32::from(lhs_val != 0 && rhs_val != 0)),
-                    BinOp::Or => Ok(i32::from(lhs_val != 0 || rhs_val != 0)),
-                }
-            }
-            func_call @ Exp::FunctionCall { .. } => Err(
-                CompileError::AssigningNonConstantToConstant(format!("{:?}", func_call)),
-            ),
-        }
-    }
-
-    fn get_symbol(&self, symbol: &str) -> Result<&Symbol, CompileError> {
+    fn get_symbol(&self, symbol: &str) -> Result<Symbol, CompileError> {
         self.sym_tables
             .iter()
             .rev()
-            .find_map(|table| table.get(symbol))
-            .or_else(|| self.globals.get(symbol))
+            .find_map(|table| table.get(symbol).copied())
+            .or_else(|| self.globals.get(symbol).copied())
             .ok_or_else(|| CompileError::UndefinedSymbol(symbol.to_string()))
     }
 
@@ -380,7 +338,7 @@ impl<'a> FunctionIRBuilder<'a> {
     fn build_exp(&mut self, exp: &Exp) -> Result<Value, CompileError> {
         match exp {
             Exp::Number(n) => Ok(new_value!(self.func).integer(*n)),
-            Exp::Identifier(id) => match *self.get_symbol(id)? {
+            Exp::Identifier(id) => match self.get_symbol(id)? {
                 Symbol::Const(n) => Ok(new_value!(self.func).integer(n)),
                 Symbol::Var(value) => {
                     let load = new_value!(self.func).load(value);
@@ -431,7 +389,7 @@ impl<'a> FunctionIRBuilder<'a> {
                 Ok(binary)
             }
             Exp::FunctionCall { ident, func_args } => {
-                let symbol = *self.get_symbol(ident)?;
+                let symbol = self.get_symbol(ident)?;
                 if let Symbol::Func(callee) = symbol {
                     let args: Vec<Value> = func_args
                         .iter()
